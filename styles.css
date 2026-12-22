@@ -984,3 +984,50 @@ dialog.dialog-fallback{display:block;position:fixed;inset:0;margin:auto;height:f
 dialog.dialog-fallback::before{content:"";position:fixed;inset:0;background:rgba(4,6,10,.78);z-index:-1}
 .toast.error{border-left-color:#f6465d}
 .toast.success{border-left-color:#16c784}
+
+/* ---------- v14: IQ link button + one-row compact header ----------
+   IQ link joins Share/Info/Lock as the right-hand group (IQ takes the
+   auto margin). Controls stay on ONE row at 360px: pair selector flexes
+   and ellipsizes, buttons compact (40px tall; 36px wide on small phones
+   so pair + star + Manual/Auto + IQ/Share/Info/Lock all fit). */
+.controls-row{flex-wrap:nowrap;gap:.45rem}
+.controls-row .iq-btn{margin-left:auto}
+.controls-row .share-btn,.controls-row .info-btn,.controls-row .lock-btn{margin-left:0}
+.iq-btn{
+  width:42px;height:42px;min-height:42px;padding:0;flex:none;
+  display:grid;place-items:center;border-radius:11px;
+  color:var(--gold);font-weight:900;font-size:.86rem;letter-spacing:.04em;
+  background:transparent;border:1px solid var(--line2);
+  text-decoration:none;touch-action:manipulation;-webkit-tap-highlight-color:transparent;
+}
+.iq-btn:hover{color:var(--gold);border-color:rgba(216,180,90,.55);background:rgba(216,180,90,.08)}
+.iq-btn:active{transform:scale(.96)}
+.controls-row .share-btn,.controls-row .info-btn,.controls-row .lock-btn{width:42px;height:42px;min-height:42px}
+.controls-row #pair-btn{min-height:42px;padding:.35rem .65rem}
+.controls-row .fav-toggle{min-height:42px;padding:.2rem .5rem}
+.controls-row .mode-toggle button{min-height:40px}
+@media(max-width:760px){
+  /* AUTO badge would break the one-row header; active Auto button shows it */
+  .controls-row .auto-badge{display:none!important}
+}
+@media(max-width:680px){
+  .shell{padding-left:max(.35rem,env(safe-area-inset-left,0px));padding-right:max(.35rem,env(safe-area-inset-right,0px))}
+  .topbar{padding:.55rem .4rem .5rem}
+  .controls-row{gap:.15rem;flex-wrap:nowrap}
+  .pair-picker{flex:1 1 auto;min-width:0}
+  .controls-row #pair-btn{width:100%;min-height:40px;padding:.3rem .15rem;gap:.15rem;font-size:.74rem;justify-content:center}
+  .controls-row #pair-btn .chev{display:none}
+  .controls-row .fav-toggle{width:36px;height:40px;min-height:40px;padding:0;flex:none;font-size:1.1rem}
+  .controls-row .mode-toggle{flex:none;padding:.12rem;gap:.12rem}
+  .controls-row .mode-toggle button{min-width:36px;min-height:40px;padding:.25rem .3rem}
+  .controls-row .mode-icon{width:18px;height:18px}
+  .controls-row .iq-btn,.controls-row .share-btn,.controls-row .info-btn,.controls-row .lock-btn{
+    width:36px;height:40px;min-height:40px;border-radius:10px;
+  }
+  .controls-row .iq-btn{font-size:.78rem}
+  .controls-row .share-btn svg,.controls-row .info-btn svg,.controls-row .lock-btn svg{width:17px;height:17px}
+  .controls-row #custom-pair{flex:1 1 4rem;min-width:0;width:auto;min-height:40px}
+}
+@media(max-width:400px){
+  .controls-row .iq-btn,.controls-row .share-btn,.controls-row .info-btn,.controls-row .lock-btn{width:36px;height:40px;min-height:40px}
+}
