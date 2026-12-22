@@ -1,4 +1,4 @@
-# IQ Terminal
+# Infinite Quant Terminal
 
 Dark charting terminal with a Entry Signal BUY/SELL/NO TRADE signal banner at the top
 and a manual Pair -> Short/Long/Close -> Leverage sender.
@@ -77,3 +77,25 @@ volume. Top 10 by strength (BUY/SELL before NO TRADE) with verdict, strength,
 price, 24h % and short reason; click opens the pair for the full 15m/1h/4h
 signal. Auto-rescan at most every 5 min, Refresh button anytime, progress +
 scanned time/count shown. AUDUSD/USDCAD excluded (no feed, manual send only).
+
+## v5 — analytics, styles, audit hardening
+- Title: Infinite Quant Terminal. Editable account balance (default $10,000);
+  all $ estimates rescale from stored % — estimates only, verify in IQ.
+- Analytics: Account Stats/Growth (Growth/Balance/Profit/Drawdown/Daily),
+  Monthly Returns, Advanced Statistics, Breakdown by Symbol, Smart Insights
+  (unlocks after 5 closed signals). Results & Growth combined panel;
+  sections collapse via chevron (Webhook/Manual/Analytics/Open/Sent/Settings
+  hidden by default; choices persist per device).
+- Leverage presets 0.01/0.05/0.10/0.20/0.30/0.50 — 0.30x/0.50x are above
+  the IQ 0.25x per-pair cap and block Send/AUTO with a warning.
+- Session bar: local + Manila/Dubai clocks, London/New York open-closed with
+  countdown. Chart Entry/SL/TP1/TP2 lines with Levels toggle.
+- Security: PIN stored as PBKDF2-HMAC-SHA256 (310k iterations, salted;
+  legacy hashes upgrade on unlock). Webhook must be a public https URL
+  (no userinfo/localhost/IP), revalidated on every send, stored only in
+  localStorage. All user-derived strings are HTML-escaped; pair names are
+  validated; CSP + no-referrer meta tags. Client-side limits (honest):
+  PIN/cooldown/journal live in localStorage on a shared github.io origin —
+  anyone with device/devtools access can clear them; the PIN is a casual
+  lock, not account security. GitHub Pages cannot set frame-ancestors /
+  clickjacking headers. HTTP 200 = accepted, not filled. Verify in IQ.

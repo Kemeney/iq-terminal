@@ -58,6 +58,11 @@ let viewCount = 90, viewOffset = 0;   // chart pan/zoom: candles visible + candl
 let graphMode = "growth", graphPoints = [];
 const _now = new Date(); let calCursor = { y: _now.getFullYear(), m: _now.getMonth() }, calSelected = null;
 
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fin = (v, fb = null) => { const n = Number(v); return Number.isFinite(n) ? n : fb; };
+const PAIR_RE = /^[A-Z0-9]{3,14}$/;
+let sessionGen = 0;   // bumped on lock: async completions from before lock must not write state
+function safeSet(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } }
 function msg(sel, text, kind = "") { const e = $(sel); if (e) { e.textContent = text; e.className = `message ${kind}`.trim(); } }
 function webhook() { return localStorage.getItem(LS.webhook) || ""; }
 /* Editable account balance: $ estimates rescale from stored % (default $10,000). */
@@ -67,8 +72,10 @@ function loadAccountBalance() { return validBalance(localStorage.getItem(LS.acco
 let accountBalance = loadAccountBalance();
 function usdFromPct(pct, base = accountBalance) { return (Number(pct) || 0) / 100 * base; }
 function outcomePct(o) {
-  if (o && isFinite(Number(o.pnlPct)) && o.pnlPct !== null && o.pnlPct !== "") return Number(o.pnlPct);
-  return o && isFinite(Number(o.pnlUsd)) ? Number(o.pnlUsd) / 100 : 0; // legacy $ were per $10k
+  let v = null;
+  if (o && o.pnlPct !== null && o.pnlPct !== "" && isFinite(Number(o.pnlPct))) v = Number(o.pnlPct);
+  else if (o && isFinite(Number(o.pnlUsd))) v = Number(o.pnlUsd) / 100; // legacy $ were per $10k
+  return v == null ? 0 : Math.max(-1000, Math.min(1000, v));
 }
 function outcomeUsd(o, base = accountBalance) { return usdFromPct(outcomePct(o), base); }
 function fmtAccount(v = accountBalance) {
@@ -85,7 +92,7 @@ function setAccountBalance(v) {
   const n = validBalance(v);
   if (!n) return false;
   accountBalance = n;
-  localStorage.setItem(LS.accountBalance, String(n));
+  safeSet(LS.accountBalance, String(n));
   analyticsSig = "";
   renderAccountBalance();
   if (unlocked) renderPositions();
@@ -129,18 +136,36 @@ function renderLeveragePresets() {
 }
 
 /* ---------- PIN gate ---------- */
-async function hashPin(pin, salt) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${salt}:${pin}`));
-  return [...new Uint8Array(digest)].map((x) => x.toString(16).padStart(2, "0")).join("");
+/* PIN hash: PBKDF2-HMAC-SHA256, 310k iterations, format "pbkdf2$<iter>$<hex>".
+   Legacy single-round SHA-256 hashes still verify and are upgraded on unlock. */
+const PIN_ITER = 310000;
+const hexOf = (buf) => [...new Uint8Array(buf)].map((x) => x.toString(16).padStart(2, "0")).join("");
+async function hashPin(pin, salt, iter = PIN_ITER) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: new TextEncoder().encode(salt), iterations: iter, hash: "SHA-256" }, key, 256);
+  return `pbkdf2$${iter}$${hexOf(bits)}`;
+}
+async function legacyHashPin(pin, salt) {
+  return hexOf(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${salt}:${pin}`)));
+}
+async function verifyPin(pin) {
+  const stored = localStorage.getItem(LS.pinHash), salt = localStorage.getItem(LS.pinSalt);
+  if (!stored || !salt || !crypto.subtle) return { ok: false, legacy: false };
+  const m = /^pbkdf2\$(\d+)\$([0-9a-f]+)$/.exec(stored);
+  if (m) return { ok: (await hashPin(pin, salt, Math.min(2000000, +m[1]))) === stored, legacy: false };
+  return { ok: (await legacyHashPin(pin, salt)) === stored, legacy: true };
 }
 async function setPin(pin) {
-  const salt = [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, "0")).join("");
-  localStorage.setItem(LS.pinSalt, salt);
-  localStorage.setItem(LS.pinHash, await hashPin(pin, salt));
-  localStorage.setItem(LS.fails, "0"); localStorage.removeItem(LS.cooldown);
+  const salt = hexOf(crypto.getRandomValues(new Uint8Array(16)));
+  const hash = await hashPin(pin, salt);   // compute first: never desync salt from hash
+  safeSet(LS.pinSalt, salt);
+  safeSet(LS.pinHash, hash);
+  safeSet(LS.fails, "0"); localStorage.removeItem(LS.cooldown);
 }
-function cooldownUntil() { return Number(localStorage.getItem(LS.cooldown) || 0); }
-function pinIsSet() { return Boolean(localStorage.getItem(LS.pinHash)); }
+function pinFails() { const n = Number(localStorage.getItem(LS.fails)); return Number.isFinite(n) ? Math.max(0, Math.min(3, Math.floor(n))) : 0; }
+function cooldownUntil() { const n = Number(localStorage.getItem(LS.cooldown)); return Number.isFinite(n) && n > 0 ? n : 0; }
+function pinIsSet() { return Boolean(localStorage.getItem(LS.pinHash) && localStorage.getItem(LS.pinSalt)); }
 function renderPinGate() {
   const cd = cooldownUntil(), firstTime = !pinIsSet();
   $("#pin-confirm-wrap").classList.toggle("hidden", !firstTime);
@@ -152,7 +177,7 @@ function renderPinGate() {
   else if (cd > Date.now()) {
     msg("#pin-message", `Locked until ${new Date(cd).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`, "error");
   } else {
-    const fails = Number(localStorage.getItem(LS.fails) || 0);
+    const fails = pinFails();
     msg("#pin-message", fails > 0 ? `${3 - fails} attempts left` : "", fails > 0 ? "error" : "");
   }
 }
@@ -172,8 +197,16 @@ function showApp() {
 }
 function lock() {
   unlocked = false;
+  sessionGen++;
+  pendingPayload = null; pendingAction = null;
+  for (const d of document.querySelectorAll("dialog[open]")) { try { d.close(); } catch {} }
+  for (const id of ["#info-popover", "#pair-panel"]) { const el = $(id); if (el) el.classList.add("hidden"); }
+  const wh = $("#webhook-url"); if (wh) wh.value = "";
+  for (const id of ["#positions", "#journal", "#signal-reasons", "#preview", "#hit-notices"]) {
+    const el = $(id); if (el) el.innerHTML = "";
+  }
   mode = "MANUAL"; renderMode();   // AUTO always stops on lock
-  clearInterval(refreshTimer); clearInterval(priceTimer); clearInterval(clockTimer); clearTimeout(relockTimer);
+  clearInterval(refreshTimer); clearInterval(priceTimer); clearInterval(clockTimer); clearTimeout(relockTimer); clearTimeout(customTimer);
   chartCandles = []; signal = { verdict: "NO TRADE", pair: "", entry: null, R: null, side: null, style: selectedStyle, zones: [], extraLines: [] };
   styleResults = {}; stylePair = ""; lastSignalData = null;
   $("#app").classList.add("hidden");          // hide signal, chart, webhook — everything
@@ -204,19 +237,26 @@ $("#unlock-form").addEventListener("submit", async (e) => {
       msg("#pin-message", "PINs don't match.", "error");
       $("#pin").focus(); return;
     }
-    await setPin(pin); showApp(); return;
+    try { await setPin(pin); } catch { msg("#pin-message", "Secure crypto unavailable here — use the https link.", "error"); return; }
+    showApp(); return;
   }
   if (cooldownUntil() > Date.now()) { renderPinGate(); return; }
-  const ok = (await hashPin(pin, localStorage.getItem(LS.pinSalt))) === localStorage.getItem(LS.pinHash);
-  if (ok) { localStorage.setItem(LS.fails, "0"); showApp(); return; }
-  const fails = Number(localStorage.getItem(LS.fails) || 0) + 1;
+  let verdict;
+  try { verdict = await verifyPin(pin); }
+  catch { msg("#pin-message", "Secure crypto unavailable here — use the https link.", "error"); return; }
+  if (verdict.ok) {
+    safeSet(LS.fails, "0");
+    if (verdict.legacy) { try { await setPin(pin); } catch {} }  // upgrade hash silently
+    showApp(); return;
+  }
+  const fails = pinFails() + 1;
   if (fails >= 3) {
-    localStorage.setItem(LS.cooldown, String(Date.now() + 24 * 3600 * 1000));
-    localStorage.setItem(LS.fails, "0");
-  } else localStorage.setItem(LS.fails, String(fails));
+    safeSet(LS.cooldown, String(Date.now() + 24 * 3600 * 1000));
+    safeSet(LS.fails, "0");
+  } else safeSet(LS.fails, String(fails));
   renderPinGate();
   if (cooldownUntil() <= Date.now()) {
-    const left = 3 - Number(localStorage.getItem(LS.fails) || 0);
+    const left = 3 - pinFails();
     msg("#pin-message", `Wrong PIN · ${left} left`, "error");
   }
 });
@@ -250,28 +290,43 @@ $("#change-pin-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const cur = $("#current-pin").value.trim(), next = $("#new-pin").value.trim();
   $("#current-pin").value = ""; $("#new-pin").value = "";
-  if ((await hashPin(cur, localStorage.getItem(LS.pinSalt))) !== localStorage.getItem(LS.pinHash)) {
+  let verdict;
+  try { verdict = await verifyPin(cur); } catch { verdict = { ok: false }; }
+  if (!verdict.ok) {
+    const f = pinFails() + 1; safeSet(LS.fails, String(f));
     msg("#change-pin-message", "Current PIN is wrong.", "error"); return;
   }
+  safeSet(LS.fails, "0");
   if (!/^\d{4,12}$/.test(next)) { msg("#change-pin-message", "New PIN must be 4–12 digits.", "error"); return; }
   await setPin(next); armRelock();
   msg("#change-pin-message", "PIN changed.", "success");
 });
 
 /* ---------- Webhook (localStorage only) ---------- */
+function validWebhook(u) {
+  try {
+    const url = new URL(String(u || "").trim());
+    if (url.protocol !== "https:" || url.username || url.password) return null;
+    const h = url.hostname.toLowerCase();
+    if (!h || h === "localhost" || h.endsWith(".local") || h.endsWith(".internal") ||
+        /^\d+\.\d+\.\d+\.\d+$/.test(h) || h.includes(":")) return null;
+    return url.href;
+  } catch { return null; }
+}
 function renderWebhook() {
-  const set = Boolean(webhook());
+  const valid = validWebhook(webhook());
+  const set = Boolean(valid);
   const b = $("#webhook-badge");
-  b.textContent = set ? "Saved on this device" : "Not set";
+  b.textContent = set ? `Saved · ${new URL(valid).hostname}` : (webhook() ? "Saved URL invalid — re-paste" : "Not set");
   b.className = `badge ${set ? "ready" : ""}`;
   $("#webhook-url").placeholder = set ? "Saved •••••••• (paste to replace)" : "https://…";
   updateBannerSend(); renderPreview();
 }
 $("#webhook-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  const url = $("#webhook-url").value.trim();
-  if (!/^https:\/\/.+/.test(url)) { msg("#webhook-message", "Paste a valid https webhook URL.", "error"); return; }
-  localStorage.setItem(LS.webhook, url); $("#webhook-url").value = "";
+  const url = validWebhook($("#webhook-url").value);
+  if (!url) { msg("#webhook-message", "Paste a valid public https webhook URL.", "error"); return; }
+  safeSet(LS.webhook, url); $("#webhook-url").value = "";
   msg("#webhook-message", "Saved in this browser only.", "success"); renderWebhook();
 });
 $("#webhook-clear").addEventListener("click", () => {
@@ -287,33 +342,51 @@ function feedFor(pair) {
   if (base && base !== pair) return { coin: base, label: `Hyperliquid ${base} (custom)`, custom: true };
   return null;
 }
+const fetchTimeout = (ms) => { try { return AbortSignal.timeout(ms); } catch { return undefined; } };
+function cleanCandles(rows) {
+  const out = rows.filter((c) => c && [c.t, c.o, c.h, c.l, c.c].every((x) => Number.isFinite(x)) &&
+    c.o > 0 && c.h > 0 && c.l > 0 && c.c > 0 && c.h >= c.l)
+    .map((c) => ({ ...c, v: Number.isFinite(c.v) && c.v > 0 ? c.v : 0 }))
+    .sort((a, b) => a.t - b.t);
+  if (out.length < 30) throw new Error("no candles");
+  return out;
+}
 async function fetchHL(coin, tf) {
   const now = Date.now();
   const res = await fetch("https://api.hyperliquid.xyz/info", {
-    method: "POST", headers: { "Content-Type": "application/json" },
+    method: "POST", headers: { "Content-Type": "application/json" }, signal: fetchTimeout(8000),
     body: JSON.stringify({ type: "candleSnapshot", req: { coin, interval: tf, startTime: now - TF_MS[tf] * 320, endTime: now } }),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const d = await res.json();
-  if (!Array.isArray(d) || d.length < 30) throw new Error("no candles");
-  return d.map((c) => ({ t: c.t, o: +c.o, h: +c.h, l: +c.l, c: +c.c, v: +c.v }));
+  if (!Array.isArray(d)) throw new Error("no candles");
+  return cleanCandles(d.map((c) => ({ t: +c.t, o: +c.o, h: +c.h, l: +c.l, c: +c.c, v: +c.v })));
 }
 async function fetchBinance(pair, tf) {
   const sym = BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT");
-  const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${sym}&interval=${tf}&limit=320`);
+  const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=320`,
+    { signal: fetchTimeout(8000) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const d = await res.json();
-  if (!Array.isArray(d) || d.length < 30) throw new Error("no candles");
-  return d.map((k) => ({ t: k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] }));
+  if (!Array.isArray(d)) throw new Error("no candles");
+  return cleanCandles(d.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] })));
 }
-async function fetchCandles(pair, tf) {
-  const feed = feedFor(pair);
-  if (!feed) throw new Error("no feed");
-  try { return { candles: await fetchHL(feed.coin, tf), label: feed.label }; }
-  catch (e) {
-    if (CRYPTO.has(pair)) return { candles: await fetchBinance(pair, tf), label: `Binance ${BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT")} (fallback)` };
-    throw e;
-  }
+const candleCache = new Map();   // pair|tf -> {at, promise} dedupes load/quotes/scan/AUTO
+function fetchCandles(pair, tf) {
+  const key = pair + "|" + tf, hit = candleCache.get(key);
+  if (hit && Date.now() - hit.at < 20000) return hit.promise;
+  const promise = (async () => {
+    const feed = feedFor(pair);
+    if (!feed) throw new Error("no feed");
+    try { return { candles: await fetchHL(feed.coin, tf), label: feed.label }; }
+    catch (e) {
+      if (CRYPTO.has(pair)) return { candles: await fetchBinance(pair, tf), label: `Binance ${BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT")} (fallback)` };
+      throw e;
+    }
+  })();
+  candleCache.set(key, { at: Date.now(), promise });
+  promise.catch(() => { if (candleCache.get(key)?.promise === promise) candleCache.delete(key); });
+  return promise;
 }
 
 /* ---------- Indicators + Entry Signal ---------- */
@@ -375,7 +448,7 @@ const SIGNAL_STYLES = [
 const STYLE_IDS = SIGNAL_STYLES.map((s) => s.id);
 function styleLabel(id) {
   const s = SIGNAL_STYLES.find((x) => x.id === id);
-  return s ? s.label : (id === "MANUAL" ? "Manual" : id || "Initial");
+  return s ? s.label : (id === "MANUAL" ? "Manual" : "Initial");
 }
 let selectedStyle = STYLE_IDS.includes(localStorage.getItem(LS.style)) ? localStorage.getItem(LS.style) : "initial";
 let styleResults = {};        // styleId -> finalized signal for stylePair
@@ -615,7 +688,7 @@ async function fetchOrderBook(pair, maxAgeMs = 60000) {
   if (!feed) { bookCache[pair] = { book: null, at: Date.now() }; return null; }
   try {
     const res = await fetch("https://api.hyperliquid.xyz/info", {
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", headers: { "Content-Type": "application/json" }, signal: fetchTimeout(8000),
       body: JSON.stringify({ type: "l2Book", coin: feed.coin }),
     });
     const book = res.ok ? parseBook(await res.json()) : null;
@@ -863,7 +936,7 @@ function renderStyleBar() {
   if (!chips) return;
   const keepScroll = chips.scrollLeft;
   chips.innerHTML = SIGNAL_STYLES.map((s) =>
-    `<button type="button" class="style-chip${s.id === selectedStyle ? " active" : ""}" data-style="${s.id}" title="${s.help}" aria-pressed="${s.id === selectedStyle}">${s.label}</button>`).join("");
+    `<button type="button" class="style-chip${s.id === selectedStyle ? " active" : ""}" data-style="${s.id}" title="${esc(s.help)}" aria-pressed="${s.id === selectedStyle}">${esc(s.label)}</button>`).join("");
   if (help) help.textContent = SIGNAL_STYLES.find((s) => s.id === selectedStyle).help;
   if (mini) {
     const have = stylePair === selectedPair() && Object.keys(styleResults).length;
@@ -871,11 +944,18 @@ function renderStyleBar() {
       const r = have ? styleResults[s.id] : null;
       const v = r ? (r.verdict === "NO TRADE" ? "NO" : r.verdict) : "…";
       const cls = r && r.verdict === "BUY" ? "buy" : r && r.verdict === "SELL" ? "sell" : "";
-      return `<button type="button" class="mini-chip ${cls}${s.id === selectedStyle ? " active" : ""}" data-style="${s.id}" title="${s.label}${r ? `: ${r.verdict} · strength ${r.strength}%` : ""}">${s.short} <b>${v}</b></button>`;
+      return `<button type="button" class="mini-chip ${cls}${s.id === selectedStyle ? " active" : ""}" data-style="${s.id}" title="${esc(s.label)}${r ? `: ${esc(r.verdict)} · strength ${r.strength}%` : ""}">${esc(s.short)} <b>${v}</b></button>`;
     }).join("");
   }
   chips.scrollLeft = keepScroll;
   if (mini) mini.scrollLeft = keepScroll;
+  if (!keepScroll) {
+    const act = chips.querySelector(".style-chip.active");
+    if (act && act.offsetLeft > chips.clientWidth - 80) {
+      chips.scrollLeft = act.offsetLeft - 40;
+      if (mini) mini.scrollLeft = chips.scrollLeft;
+    }
+  }
 }
 /* Style chips + mini verdicts: one aligned grid, sliding either slides both. */
 let styleScrollSyncing = false;
@@ -940,23 +1020,23 @@ initStyleScrollSync();
 
 async function setSignalStyle(id) {
   if (!STYLE_IDS.includes(id) || id === selectedStyle && stylePair === selectedPair()) {
-    if (STYLE_IDS.includes(id)) { selectedStyle = id; localStorage.setItem(LS.style, id); renderStyleBar(); }
+    if (STYLE_IDS.includes(id)) { selectedStyle = id; safeSet(LS.style, id); renderStyleBar(); }
     return;
   }
   selectedStyle = id;
-  localStorage.setItem(LS.style, id);
+  safeSet(LS.style, id);
   renderStyleBar();
   renderRankings();   // Top 10 stays the 1h Initial scan; only its style note updates
   if (unlocked && lastSignalData && lastSignalData.pair === selectedPair()) {
     const { pair, byTF, label } = lastSignalData;
+    const gen = loadSeq;
     const book = await fetchOrderBook(pair, styleNeedsBook(id) ? 25000 : 60000);
-    if (selectedStyle !== id || selectedPair() !== pair) return;
+    if (selectedStyle !== id || selectedPair() !== pair || gen !== loadSeq || !unlocked) return;
     styleResults = computeAllStyles(pair, byTF, book);
     stylePair = pair;
     renderStyleBar();
     renderSignal(styleResults[id], label);
     drawChart();
-    rankMarkets();
   } else if (unlocked) loadAll();
 }
 
@@ -970,7 +1050,7 @@ function renderSignal(sig, feedLabel) {
   const sp = $("#signal-pair");
   sp.textContent = `${sig.pair}${sig.why ? " · " + sig.why : ""}`;
   sp.title = `${sig.pair} · feed: ${feedLabel || "—"}`;
-  $("#signal-reasons").innerHTML = sig.reasons.map((r) => `<span class="${r.cls}" title="${r.title || ""}">${r.text}</span>`).join("");
+  $("#signal-reasons").innerHTML = sig.reasons.map((r) => `<span class="${esc(r.cls)}" title="${esc(r.title || "")}">${esc(r.text)}</span>`).join("");
   if (sig.side && sig.R > 0) {
     const dir = sig.side === "LONG" ? 1 : -1, e = sig.entry, R = sig.R;
     const lvl = (name, v, cls) => `<div class="${cls}"><b>${name}</b>${fmt(v)}</div>`;
@@ -1006,14 +1086,9 @@ function zoomChart(factor) {
   viewCount = Math.max(20, Math.min(300, Math.round(viewCount * factor)));
   drawChart();
 }
-function panChart(candlesDelta) {
-  const maxOff = Math.max(0, chartCandles.length - 20);
-  viewOffset = Math.max(0, Math.min(maxOff, viewOffset + candlesDelta));
-  drawChart();
-}
 function drawChart() {
   const canvas = $("#chart"), wrap = canvas.parentElement;
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
   const W = wrap.clientWidth, H = wrap.clientHeight;
   if (!W || !H) return;
   canvas.width = W * dpr; canvas.height = H * dpr;
@@ -1022,7 +1097,9 @@ function drawChart() {
   const view = chartView();
   const data = chartCandles.slice(view.start, view.end);
   if (data.length < 2) return;
-  const axisW = 64, timeH = 20, volH = Math.round(H * 0.14);
+  const timeH = 20, volH = Math.round(H * 0.14);
+  ctx.font = "11px system-ui";
+  const axisW = Math.max(58, Math.min(96, ctx.measureText(fmt(chartCandles[chartCandles.length - 1]?.c || 0)).width + 16));
   const plotW = W - axisW, plotH = H - timeH - volH;
   let hi = -Infinity, lo = Infinity, vmax = 0;
   for (const c of data) { hi = Math.max(hi, c.h); lo = Math.min(lo, c.l); vmax = Math.max(vmax, c.v); }
@@ -1075,10 +1152,15 @@ function drawChart() {
     ctx.fillRect(x(i) - bw / 2, top, bw, Math.max(1, bot - top));
   });
   /* EMA lines (computed on full series, drawn on visible window) */
-  const closes = chartCandles.map((c) => c.c);
   const offset = view.start;
+  const emaKey = chartCandles.length + ":" + (chartCandles[chartCandles.length - 1]?.t || 0);
+  if (drawChart._emaKey !== emaKey) {
+    const closes = chartCandles.map((c) => c.c);
+    drawChart._ema = { 21: ema(closes, 21), 89: ema(closes, 89) };
+    drawChart._emaKey = emaKey;
+  }
   for (const [period, col] of [[21, "#f0a13c"], [89, "#4c8dff"]]) {
-    const e = ema(closes, period);
+    const e = drawChart._ema[period];
     ctx.strokeStyle = col; ctx.lineWidth = 1.4; ctx.beginPath();
     let started = false;
     data.forEach((c, i) => {
@@ -1087,9 +1169,12 @@ function drawChart() {
     });
     ctx.stroke(); ctx.lineWidth = 1;
   }
-  /* Entry / SL / TP level lines */
+  /* Entry / SL / TP level lines (pills separated so labels never stack) */
+  const pillYs = [];
   for (const L of lvlLines) {
-    const yy = Math.max(10, Math.min(plotH - 10, y(L.price)));
+    let yy = Math.max(10, Math.min(plotH - 10, y(L.price)));
+    for (const used of pillYs) if (Math.abs(yy - used) < 19) yy = Math.min(plotH - 10, used + 19);
+    pillYs.push(yy);
     const off = L.price > hi ? " ↑" : L.price < lo ? " ↓" : "";
     ctx.strokeStyle = L.color; ctx.lineWidth = L.label.startsWith("Entry") ? 1.6 : 1.2;
     ctx.setLineDash(L.dash || []);
@@ -1130,7 +1215,7 @@ function priceHeader(candle, pair) {
   const ohlcEl = $("#ph-ohlc");
   ohlcEl.textContent = `O ${fmt(candle.o)} H ${fmt(candle.h)} L ${fmt(candle.l)} C ${fmt(candle.c)}`;
   ohlcEl.title = `Open ${fmt(candle.o)} · High ${fmt(candle.h)} · Low ${fmt(candle.l)} · Close ${fmt(candle.c)}`;
-  const ch = ((candle.c - candle.o) / candle.o) * 100;
+  const ch = candle.o > 0 ? ((candle.c - candle.o) / candle.o) * 100 : 0;
   const el = $("#ph-change");
   el.textContent = `${ch >= 0 ? "+" : ""}${ch.toFixed(2)}%`;
   el.className = ch >= 0 ? "pos" : "neg";
@@ -1194,7 +1279,14 @@ chartEl.addEventListener("wheel", (e) => {
 }, { passive: false });
 chartEl.addEventListener("dblclick", centerChart);
 $("#chart-center").addEventListener("click", centerChart);
-window.addEventListener("resize", () => { if (unlocked) drawChart(); });
+let resizeRaf = 0;
+window.addEventListener("resize", () => {
+  cancelAnimationFrame(resizeRaf);
+  resizeRaf = requestAnimationFrame(() => { if (unlocked) { drawChart(); drawPnlGraph(); } });
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && unlocked && Date.now() - lastPriceAt > 30000) { loadAll(); pollPrices(); }
+});
 
 /* ---------- Load chart + signal ---------- */
 let loadSeq = 0;
@@ -1215,10 +1307,25 @@ async function loadAll() {
   }
   try {
     const tfs = [...new Set([chartTF, "15m", "1h", "4h"])];
-    const results = await Promise.all(tfs.map((tf) => fetchCandles(pair, tf)));
+    const settled = await Promise.allSettled(tfs.map((tf) => fetchCandles(pair, tf)));
     if (seq !== loadSeq || !unlocked) return;
-    const byTF = {}; tfs.forEach((tf, i) => { byTF[tf] = results[i].candles; });
-    const label = results[0].label;
+    const byTF = {}; let label = "unavailable";
+    settled.forEach((r, i) => { if (r.status === "fulfilled") { byTF[tfs[i]] = r.value.candles; label = r.value.label; } });
+    if (!byTF[chartTF]) throw new Error("chart feed unavailable");
+    if (!byTF["15m"] || !byTF["1h"] || !byTF["4h"]) {
+      /* chart still renders; signal honestly unavailable until all TFs load */
+      chartCandles = byTF[chartTF]; hoverIdx = -1;
+      $("#chart-msg").classList.add("hidden");
+      priceHeader(chartCandles[chartCandles.length - 1], pair);
+      priceMap[pair] = chartCandles[chartCandles.length - 1].c;
+      drawChart();
+      styleResults = {}; stylePair = ""; lastSignalData = null; renderStyleBar();
+      renderSignal({ verdict: "NO TRADE", side: null, pair, entry: null, R: null, style: selectedStyle,
+        reasons: [{ text: "Some timeframes failed to load — retrying on next refresh", cls: "down" }],
+        why: "Partial feed — no signal computed." }, label);
+      renderFavorites(); renderPositions();
+      return;
+    }
     chartCandles = byTF[chartTF]; hoverIdx = -1;
     $("#chart-msg").classList.add("hidden");
     const fl = $("#feed-label");
@@ -1238,14 +1345,16 @@ async function loadAll() {
     renderSignal(sig, label); drawChart();
     renderFavorites(); renderPositions(); checkOutcomes();
     refreshQuotes(); rankMarkets();
-    if (mode === "AUTO") {
+    if (mode === "AUTO" && seq === loadSeq) {
       await maybeAutoSend(sig);
-      if (++autoTick % 2 === 0) autoScanFavorites();  // favorites scan ~every 60s
+      if (seq === loadSeq && mode === "AUTO" && unlocked && ++autoTick % 2 === 0) autoScanFavorites();
     }
   } catch (err) {
     if (seq !== loadSeq || !unlocked) return;
     chartCandles = []; drawChart();
-    $("#chart-msg").textContent = `Feed unavailable for ${pair} right now. Manual sender below still works.`;
+    $("#chart-msg").textContent = KNOWN_PAIRS.has(pair) && !FEEDS[pair]
+      ? `${pair} has no public feed — chart/signal unavailable. Manual sender below still works.`
+      : `Feed unavailable for ${pair} right now. Manual sender below still works.`;
     $("#chart-msg").classList.remove("hidden");
     $("#feed-label").textContent = "No feed"; $("#feed-label").title = "Feed: unavailable";
     priceHeader(null, pair);
@@ -1253,13 +1362,15 @@ async function loadAll() {
     renderSignal({ verdict: "NO TRADE", side: null, pair, entry: null, R: null, style: selectedStyle,
       reasons: [{ text: "No live feed for this pair — no signal can be computed", cls: "down" }],
       why: "Feed unavailable — manual send only." }, "unavailable");
-    renderFavorites(); renderPositions(); refreshQuotes();
+    renderFavorites(); renderPositions(); refreshQuotes(); rankMarkets();
   }
 }
 $("#pair").addEventListener("change", () => {
   syncPairBtn();
   $("#custom-pair").classList.toggle("hidden", $("#pair").value !== "__custom");
   if ($("#pair").value === "__custom") { $("#custom-pair").focus(); renderPreview(); return; }
+  signal = { verdict: "NO TRADE", pair: selectedPair(), entry: null, R: null, side: null, style: selectedStyle, reasons: [], why: "Loading…", strength: 0, zones: [], extraLines: [] };
+  renderSignal(signal, "loading");
   loadAll();
 });
 let customTimer = null;
@@ -1289,7 +1400,7 @@ function renderPairList(filter = "") {
       const price = priceMap[pair] ? fmt(priceMap[pair]) : "";
       return `<button type="button" class="pair-item ${pair === current ? "active" : ""}" data-pick="${pair}">
         <span class="pair-name">${favs.includes(pair) ? "★ " : ""}${pair}</span>
-        <span class="pair-meta">${price ? `<span class="pair-price">${price}</span>` : ""}<span class="feed-dot ${feed ? "on" : ""}" title="${feed ? feed.label : "Feed unavailable — manual send only"}"></span>${feed ? "" : '<span class="no-feed">no feed</span>'}</span>
+        <span class="pair-meta">${price ? `<span class="pair-price">${price}</span>` : ""}<span class="feed-dot ${feed ? "on" : ""}" title="${esc(feed ? feed.label : "Feed unavailable — manual send only")}"></span>${feed ? "" : '<span class="no-feed">no feed</span>'}</span>
       </button>`;
     }).join("");
   }
@@ -1297,7 +1408,7 @@ function renderPairList(filter = "") {
     html += `<div class="pair-group">Other</div>
       <button type="button" class="pair-item" data-pick="__custom"><span class="pair-name">Custom pair…</span></button>`;
   }
-  $("#pair-list").innerHTML = html || `<div class="pair-empty">No pair matches “${filter}”.</div>`;
+  $("#pair-list").innerHTML = html || `<div class="pair-empty">No pair matches “${esc(filter)}”.</div>`;
 }
 function openPairPicker(open) {
   $("#pair-panel").classList.toggle("hidden", !open);
@@ -1335,15 +1446,16 @@ function favorites() {
   try {
     const f = JSON.parse(localStorage.getItem(LS.favorites) || "null");
     if (Array.isArray(f)) {
-      /* Migrate superseded names: NAS100 -> XYZ100USD, US30 -> SP500USD */
-      const migrated = [...new Set(f.map((x) => x === "NAS100" ? "XYZ100USD" : x === "US30" ? "SP500USD" : x))];
+      /* Migrate superseded names: NAS100 -> XYZ100USD, US30 -> SP500USD; drop junk */
+      const migrated = [...new Set(f.map((x) => x === "NAS100" ? "XYZ100USD" : x === "US30" ? "SP500USD" : x)
+        .filter((x) => typeof x === "string" && PAIR_RE.test(x)))];
       if (migrated.join() !== f.join()) saveFavorites(migrated);
       return migrated;
     }
   } catch {}
   return ["XAUUSD", "BTCUSD", "ETHUSD", "SOLUSD"];
 }
-function saveFavorites(f) { localStorage.setItem(LS.favorites, JSON.stringify(f)); }
+function saveFavorites(f) { safeSet(LS.favorites, JSON.stringify(f)); }
 function renderFavorites() {
   const pair = selectedPair();
   const star = $("#fav-toggle");
@@ -1354,13 +1466,13 @@ function renderFavorites() {
   $("#fav-chips").innerHTML = favorites().map((f) => {
     const q = favQuotes[f];
     const price = q ? fmt(q.price) : "—";
-    const ch = q && q.changePct != null
+    const ch = q && fin(q.changePct) != null
       ? `<span class="fc ${q.changePct >= 0 ? "pos" : "neg"}">${q.changePct >= 0 ? "+" : ""}${q.changePct.toFixed(2)}%</span>` : "";
-    return `<button class="fav-chip ${f === pair ? "active" : ""}" data-pair="${f}">${f}<span class="fp">${price}</span>${ch}</button>`;
+    return `<button class="fav-chip ${f === pair ? "active" : ""}" data-pair="${esc(f)}">${esc(f)}<span class="fp">${price}</span>${ch}</button>`;
   }).join("") || `<span class="muted small">Tap ☆ to add favorites</span>`;
 }
 $("#fav-toggle").addEventListener("click", () => {
-  const pair = selectedPair(); if (!pair) return;
+  const pair = selectedPair(); if (!pair || !PAIR_RE.test(pair)) return;
   let f = favorites();
   f = f.includes(pair) ? f.filter((x) => x !== pair) : [...f, pair];
   saveFavorites(f); renderFavorites(); refreshQuotes();
@@ -1374,7 +1486,10 @@ function syncPairBtn() {
   if (btn) btn.textContent = selectedPair() || "Pair";
 }
 function switchPair(pair) {
+  if (!PAIR_RE.test(pair || "")) return;
   viewOffset = 0;
+  signal = { verdict: "NO TRADE", pair, entry: null, R: null, side: null, style: selectedStyle, reasons: [], why: "Loading…", strength: 0, zones: [], extraLines: [] };
+  renderSignal(signal, "loading");
   const sel = $("#pair");
   if ([...sel.options].some((o) => o.value === pair)) {
     sel.value = pair; $("#custom-pair").classList.add("hidden");
@@ -1391,31 +1506,49 @@ async function quoteFor(pair) {
   priceMap[pair] = last.c;
   return { price: last.c, changePct: prev && prev.c ? ((last.c - prev.c) / prev.c) * 100 : null };
 }
+let quotesGen = 0;
 async function refreshQuotes() {
   if (!unlocked) return;
+  const gen = ++quotesGen, sess = sessionGen;
   const pairs = [...new Set([...favorites(), ...Object.keys(openPositions())])];
   await Promise.all(pairs.map(async (pair) => {
     if (BLOCKED.has(pair)) return;
-    try { favQuotes[pair] = await quoteFor(pair); } catch { /* keep last quote */ }
+    try { const q = await quoteFor(pair); if (gen === quotesGen && sess === sessionGen) favQuotes[pair] = q; } catch { /* keep last quote */ }
   }));
-  if (!unlocked) return;
-  renderFavorites(); renderPositions(); checkOutcomes();
+  if (!unlocked || gen !== quotesGen) return;
+  renderFavorites(); renderPositions(true); checkOutcomes();
 }
 
 /* ---------- Journal + open sent positions + PnL ---------- */
+const SIDES = new Set(["LONG", "SHORT", "CLOSE"]);
+function cleanJournalEntry(e) {
+  if (!e || typeof e !== "object" || !PAIR_RE.test(e.pair || "") || !SIDES.has(e.side)) return null;
+  const lv = e.levels && [e.levels.sl, e.levels.tp1].every((x) => fin(x) > 0)
+    ? { sl: +e.levels.sl, tp1: +e.levels.tp1, tp2: fin(e.levels.tp2) > 0 ? +e.levels.tp2 : null, R: fin(e.levels.R) } : null;
+  return { id: typeof e.id === "string" ? e.id : null, t: fin(e.t, 0), pair: e.pair, side: e.side,
+    leverage: Math.max(0, Math.min(1, fin(e.leverage, 0))), entry: fin(e.entry) > 0 ? +e.entry : null,
+    mode: e.mode === "AUTO" ? "AUTO" : "MANUAL", status: fin(e.status, 0),
+    style: STYLE_IDS.includes(e.style) ? e.style : null, levels: lv };
+}
 function journal() {
-  try { const j = JSON.parse(localStorage.getItem(LS.journal) || "[]"); return Array.isArray(j) ? j : []; }
-  catch { return []; }
+  try {
+    const j = JSON.parse(localStorage.getItem(LS.journal) || "[]");
+    return Array.isArray(j) ? j.map(cleanJournalEntry).filter(Boolean) : [];
+  } catch { return []; }
 }
 function recordJournal(entry) {
   if (!entry.id) entry.id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   const j = journal(); j.push(entry);
-  localStorage.setItem(LS.journal, JSON.stringify(j.slice(-200)));
+  /* keep last 200 plus any still-open entry, so an open position never vanishes */
+  const openIds = new Set(Object.values(derivePositions(j, outcomes())).map((e) => e.id));
+  const kept = j.filter((e, i) => i >= j.length - 200 || openIds.has(e.id));
+  if (!safeSet(LS.journal, JSON.stringify(kept)))
+    msg("#positions-message", "⚠ Journal could not be saved (storage full?) — check IQ before sending more.", "error");
 }
 /* Open positions derived from successful (HTTP ok) journal sends only.
    LONG/SHORT opens (flip replaces), CLOSE closes that pair. */
 function derivePositions(entries, outs) {
-  const closedIds = new Set((outs || []).map((o) => o.journalId));
+  const closedIds = new Set((outs || []).filter((o) => o.closeSent || o.manual).map((o) => o.journalId));
   const open = {};
   for (const e of entries) {
     if (!(e.status >= 200 && e.status < 300)) continue;
@@ -1428,12 +1561,12 @@ function derivePositions(entries, outs) {
 function openPositions() { return derivePositions(journal(), outcomes()); }
 /* PnL: % of account = direction * price move % * leverage. $ on editable account balance. */
 function pnl(entry, live) {
-  if (!entry || !entry.entry || !live) return null;
+  if (!entry || !(fin(entry.entry) > 0) || !(fin(live) > 0) || !(fin(entry.leverage) >= 0)) return null;
   const dir = entry.side === "LONG" ? 1 : -1;
   const pct = dir * ((live - entry.entry) / entry.entry) * entry.leverage * 100;
   return { pct, usd: usdFromPct(pct) };
 }
-function renderPositions() {
+function renderPositions(light = false) {
   const open = openPositions();
   const pairs = Object.keys(open);
   $("#close-all").classList.toggle("hidden", pairs.length <= 1);
@@ -1447,28 +1580,29 @@ function renderPositions() {
         ? `<span class="${p.pct >= 0 ? "pos" : "neg"}">${p.pct >= 0 ? "+" : ""}${p.pct.toFixed(2)}%<span class="sub">${p.usd >= 0 ? "+" : "−"}$${Math.abs(p.usd).toFixed(2)} est.</span></span>`
         : `<span class="muted">—</span>`;
       return `<div class="pos-row">
-        <span class="pair">${pair}<span class="sub">${e.mode}${e.style ? " · " + styleLabel(e.style) : ""} · ${new Date(e.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span></span>
-        <span><span class="side-badge ${e.side.toLowerCase()}">${e.side}</span></span>
+        <span class="pair">${esc(pair)}<span class="sub">${esc(e.mode)}${e.style ? " · " + styleLabel(e.style) : ""} · ${new Date(e.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span></span>
+        <span><span class="side-badge ${esc(e.side.toLowerCase())}">${esc(e.side)}</span></span>
         <span class="hide-m">${Number(e.leverage).toFixed(2)}x</span>
         <span class="hide-m">${e.entry ? fmt(e.entry) : "—"}<span class="sub">${e.levels ? `SL ${fmt(e.levels.sl)} · TP ${fmt(e.levels.tp1)}` : "entry ref · no levels"}</span></span>
         <span>${live ? fmt(live) : "—"}<span class="sub">live</span></span>
         <span class="pnl">${pnlHtml}</span>
-        <button class="close-btn" data-close="${pair}">Close</button>
+        <button class="close-btn" data-close="${esc(pair)}">Close</button>
       </div>`;
     }).join("");
   }
   updateCountBadges(pairs.length, journal().length);
   const j = [...journal()].reverse().slice(0, 30);
   $("#journal").innerHTML = j.length ? j.map((e) => `<div class="j-row">
-      <span class="pair">${e.pair}<span class="sub">${new Date(e.t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span></span>
-      <span><span class="side-badge ${String(e.side).toLowerCase()}">${e.side}</span></span>
+      <span class="pair">${esc(e.pair)}<span class="sub">${new Date(e.t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span></span>
+      <span><span class="side-badge ${esc(String(e.side).toLowerCase())}">${esc(e.side)}</span></span>
       <span class="hide-m">${e.side === "CLOSE" ? "0" : Number(e.leverage).toFixed(2)}x</span>
       <span class="hide-m">${e.entry ? fmt(e.entry) : "—"}</span>
-      <span>${e.mode}<span class="sub">${e.style ? styleLabel(e.style) : ""}</span></span>
+      <span>${esc(e.mode)}<span class="sub">${e.style ? styleLabel(e.style) : ""}</span></span>
       <span class="${e.status >= 200 && e.status < 300 ? "pos" : "neg"}">${e.status || "error"}</span>
     </div>`).join("")
     : `<div class="empty">Nothing sent yet.</div>`;
-  renderStats(); renderCalendar(); drawPnlGraph(); renderHitNotices(); renderAnalytics(); renderRankings();
+  renderHitNotices();
+  if (!light) { renderStats(); renderCalendar(); drawPnlGraph(); renderAnalytics(); renderRankings(); }
 }
 $("#positions").addEventListener("click", (e) => {
   const btn = e.target.closest("[data-close]"); if (!btn) return;
@@ -1480,11 +1614,19 @@ $("#positions").addEventListener("click", (e) => {
 $("#close-all").addEventListener("click", () => {
   const pairs = Object.keys(openPositions());
   if (pairs.length <= 1) return;
-  askConfirmAction(`Close all ${pairs.length} signals?`, null, async () => {
+  askConfirmAction(`Close all ${pairs.length} signals? AUTO will turn off.`, null, async () => {
+    mode = "MANUAL"; renderMode();
+    let okN = 0; const failed = [];
     for (const pair of pairs) {
-      await sendPayload({ pair, side: "CLOSE", leverage: 0, target_leverage: 0 },
+      if (!unlocked) break;
+      const r = await sendPayload({ pair, side: "CLOSE", leverage: 0, target_leverage: 0 },
         { mode: "MANUAL", msgSel: "#positions-message", entry: priceMap[pair] || null, outcomeFor: openPositions()[pair] || null });
+      if (r.ok) okN++; else failed.push(pair);
     }
+    msg("#positions-message", failed.length
+      ? `Closed ${okN}/${pairs.length} — failed: ${failed.join(", ")}. Verify in IQ and retry.`
+      : `Close sent for all ${okN} signals — accepted, not filled. Verify in IQ.`,
+      failed.length ? "error" : "success");
   });
 });
 $("#clear-journal").addEventListener("click", () => {
@@ -1567,12 +1709,12 @@ function renderPreview() {
   if (warn) warn.classList.toggle("hidden", close || leverageAllowed(selectedLeverage));
 }
 function validatePayload(p, msgSel) {
-  if (!p.pair) { msg(msgSel, "Select a pair first.", "error"); return false; }
+  if (!p.pair || !PAIR_RE.test(p.pair)) { msg(msgSel, "Pair must be 3–14 letters/numbers (e.g. XAUUSD).", "error"); return false; }
   if (BLOCKED.has(p.pair)) { msg(msgSel, `${p.pair} is data-only on IQ and cannot be sent.`, "error"); return false; }
   if (p.side !== "CLOSE" && !leverageAllowed(p.leverage)) {
     msg(msgSel, `${Number(p.leverage).toFixed(2)}x is above the IQ 0.25x cap — send blocked. Pick 0.20x or lower.`, "error"); return false;
   }
-  if (!webhook()) { msg(msgSel, "Save your webhook URL first (below).", "error"); return false; }
+  if (!validWebhook(webhook())) { msg(msgSel, "Save a valid https webhook URL first (below).", "error"); return false; }
   return true;
 }
 function askConfirm(p, msgSel) {
@@ -1600,20 +1742,29 @@ function levelsFor(p, entry) {
   }
   return null;
 }
+const sendsInFlight = new Set();   // one in-flight send per pair: AUTO dedupe cannot race
 async function sendPayload(p, { mode: sendMode = "MANUAL", msgSel = "#send-message", entry = null, levels = undefined, outcomeFor = null, style = null } = {}) {
+  if (!unlocked) return { ok: false, status: 0, locked: true };
+  if (sendsInFlight.has(p.pair)) return { ok: false, status: 0, busy: true };
+  sendsInFlight.add(p.pair);
+  try { return await sendPayloadInner(p, { mode: sendMode, msgSel, entry, levels, outcomeFor, style }); }
+  finally { sendsInFlight.delete(p.pair); }
+}
+async function sendPayloadInner(p, { mode: sendMode = "MANUAL", msgSel = "#send-message", entry = null, levels = undefined, outcomeFor = null, style = null } = {}) {
   const prevOpen = openPositions()[p.pair] || null;
   if (!validatePayload(p, msgSel)) return { ok: false, status: 0 };
   msg(msgSel, `${sendMode === "AUTO" ? "AUTO sending" : "Sending"} ${p.pair} ${p.side}…`);
   let status = 0, ok = false;
   try {
-    const res = await fetch(webhook(), {
+    const res = await fetch(validWebhook(webhook()), {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p),
+      signal: fetchTimeout(10000),
     });
     status = res.status; ok = res.ok;
     if (ok) msg(msgSel, `${sendMode} ${p.pair} ${p.side} accepted (HTTP ${status}) — not filled. Verify in IQ.`, "success");
     else msg(msgSel, `Webhook replied HTTP ${status} for ${p.pair} ${p.side}. Verify in IQ before retrying.`, "error");
   } catch {
-    msg(msgSel, `Send failed/blocked for ${p.pair} ${p.side} (CORS/network). Verify in IQ — do not double-send blindly.`, "error");
+    msg(msgSel, `Send result unknown for ${p.pair} ${p.side} (timeout/CORS/network). Verify in IQ — do not double-send blindly.`, "error");
   }
   const entryRef = entry ?? priceMap[p.pair] ?? null;
   recordJournal({ t: Date.now(), pair: p.pair, side: p.side, leverage: p.leverage,
@@ -1628,7 +1779,7 @@ async function sendPayload(p, { mode: sendMode = "MANUAL", msgSel = "#send-messa
 }
 $("#signal-form").addEventListener("submit", (e) => { e.preventDefault(); askConfirm(manualPayload(), "#send-message"); });
 $("#banner-send").addEventListener("click", () => {
-  if (!signal.side) return;
+  if (!signal.side || signal.pair !== selectedPair()) { msg("#banner-message", "Signal is still loading for this pair — wait a moment.", "error"); return; }
   const leverage = selectedLeverage;
   askConfirm({ pair: signal.pair, side: signal.side, leverage,
     target_leverage: signal.side === "LONG" ? leverage : -leverage }, "#banner-message");
@@ -1652,10 +1803,16 @@ function outcomes() {
     const o = JSON.parse(localStorage.getItem(LS.outcomes) || "[]");
     if (!Array.isArray(o)) return [];
     /* % is source of truth; $ always recomputed on current account balance. */
-    return o.map((x) => { const pct = outcomePct(x); return { ...x, pnlPct: pct, pnlUsd: usdFromPct(pct) }; });
+    return o.filter((x) => x && typeof x === "object" && PAIR_RE.test(x.pair || "") &&
+        ["W", "L", "B"].includes(x.result) && fin(x.t) > 0)
+      .map((x) => { const pct = outcomePct(x); return { ...x,
+        side: x.side === "SHORT" ? "SHORT" : "LONG",
+        hit: ["TP1", "TP2", "SL", "MANUAL"].includes(x.hit) ? x.hit : "MANUAL",
+        style: STYLE_IDS.includes(x.style) ? x.style : null,
+        pnlPct: pct, pnlUsd: usdFromPct(pct) }; });
   } catch { return []; }
 }
-function saveOutcomes(o) { localStorage.setItem(LS.outcomes, JSON.stringify(o.slice(-500))); }
+function saveOutcomes(o) { safeSet(LS.outcomes, JSON.stringify(o.slice(-500))); }
 function toast(text, kind = "") {
   const box = $("#toasts"); if (!box) return;
   const el = document.createElement("div");
@@ -1691,8 +1848,8 @@ function recordManualOutcome(pos, exit) {
   if (!pos || !exit || !pos.entry) return;
   if (outcomes().some((o) => o.journalId && o.journalId === pos.id)) return;
   const p = pnl(pos, exit);
-  if (!p || p.pct === 0) return;
-  const o = makeOutcome(pos, exit, p.pct > 0 ? "W" : "L", "MANUAL", true);
+  if (!p) return;
+  const o = makeOutcome(pos, exit, p.pct > 0 ? "W" : p.pct < 0 ? "L" : "B", "MANUAL", true);
   saveOutcomes([...outcomes(), o]);
 }
 async function checkOutcomes() {
@@ -1723,9 +1880,9 @@ function markCloseSent(id) {
 function renderHitNotices() {
   const pending = outcomes().filter((o) => !o.manual && !o.closeSent);
   $("#hit-notices").innerHTML = pending.map((o) => `<div class="hit-notice">
-    <span>${o.pair} ${o.hit} hit — ${o.result === "W" ? "WIN" : "LOSS"} (${o.pnlUsd >= 0 ? "+" : "−"}$${Math.abs(o.pnlUsd).toFixed(2)} est.) Send Close?</span>
-    <button class="close-btn" data-hit-close="${o.id}" data-pair="${o.pair}">Send Close</button>
-    <button class="ghost small-btn" data-hit-dismiss="${o.id}">Dismiss</button>
+    <span>${esc(o.pair)} ${esc(o.hit)} hit — ${o.result === "W" ? "WIN" : "LOSS"} (${o.pnlUsd >= 0 ? "+" : "−"}$${Math.abs(o.pnlUsd).toFixed(2)} est.) Send Close?</span>
+    <button class="close-btn" data-hit-close="${esc(o.id)}" data-pair="${esc(o.pair)}">Send Close</button>
+    <button class="ghost small-btn" data-hit-dismiss="${esc(o.id)}">Dismiss</button>
   </div>`).join("");
 }
 $("#hit-notices").addEventListener("click", async (e) => {
@@ -1758,7 +1915,7 @@ function computeStats(outs) {
 }
 function renderStats() {
   const st = computeStats(outcomes());
-  const money = (v) => `${v >= 0 ? "+" : "−"}$${Math.abs(v).toFixed(2)}`;
+  const money = (v) => fin(v) == null ? "—" : `${v >= 0 ? "+" : "−"}$${Math.abs(v).toFixed(2)}`;
   $("#stats").innerHTML = `<div class="stats-row">
     <div class="stat"><b>Wins</b><span class="pos">${st.wins}</span></div>
     <div class="stat"><b>Losses</b><span class="neg">${st.losses}</span></div>
@@ -1768,7 +1925,7 @@ function renderStats() {
     <div class="stat"><b>Streak</b><span>${st.streak ? st.streakType + st.streak : "—"}</span></div>
   </div>`;
   $("#form-strip").innerHTML = `<span class="fl">Form</span>` + (st.form.length
-    ? st.form.map((o) => `<span class="chip-${o.result.toLowerCase()}${o.manual ? " manual" : ""}" title="${o.pair} ${o.hit} ${money(o.pnlUsd)}">${o.result}</span>`).join("")
+    ? st.form.map((o) => `<span class="chip-${esc(o.result.toLowerCase())}${o.manual ? " manual" : ""}" title="${esc(o.pair)} ${esc(o.hit)} ${money(o.pnlUsd)}">${esc(o.result)}</span>`).join("")
     : `<span class="muted small">No closed signals yet.</span>`);
 }
 function dayKey(t) {
@@ -1781,7 +1938,7 @@ function aggregateByDay(outs) {
     const k = dayKey(o.t);
     if (!map[k]) map[k] = { net: 0, w: 0, l: 0, items: [] };
     map[k].net += o.pnlUsd || 0;
-    if (o.result === "W") map[k].w++; else map[k].l++;
+    if (o.result === "W") map[k].w++; else if (o.result === "L") map[k].l++;
     map[k].items.push(o);
   }
   return map;
@@ -1808,12 +1965,18 @@ function renderCalendar() {
   const sel = calSelected && agg[calSelected];
   $("#cal-day").innerHTML = calSelected
     ? (sel ? `<b>${calSelected}</b> · net ${sel.net >= 0 ? "+" : "−"}$${Math.abs(sel.net).toFixed(2)} est.<br>` +
-        sel.items.map((o) => `${o.result === "W" ? "🟢" : "🔴"} ${o.pair} ${o.side} ${o.hit} ${o.pnlUsd >= 0 ? "+" : "−"}$${Math.abs(o.pnlUsd).toFixed(2)}`).join("<br>")
+        sel.items.map((o) => `${o.result === "W" ? "🟢" : o.result === "L" ? "🔴" : "⚪"} ${esc(o.pair)} ${esc(o.side)} ${esc(o.hit)} ${o.pnlUsd >= 0 ? "+" : "−"}$${Math.abs(o.pnlUsd).toFixed(2)}`).join("<br>")
       : `<b>${calSelected}</b> · no closed signals.`)
     : "Tap a day for its signals.";
 }
-$("#cal-prev").addEventListener("click", () => { calCursor.m--; if (calCursor.m < 0) { calCursor.m = 11; calCursor.y--; } renderCalendar(); });
-$("#cal-next").addEventListener("click", () => { calCursor.m++; if (calCursor.m > 11) { calCursor.m = 0; calCursor.y++; } renderCalendar(); });
+function calNav(d) {
+  const now = new Date(), idx = calCursor.y * 12 + calCursor.m + d;
+  const lo = (now.getFullYear() - 10) * 12, hi = (now.getFullYear() + 2) * 12 + 11;
+  const c = Math.max(lo, Math.min(hi, idx));
+  calCursor = { y: Math.floor(c / 12), m: c % 12 }; calSelected = null; renderCalendar();
+}
+$("#cal-prev").addEventListener("click", () => calNav(-1));
+$("#cal-next").addEventListener("click", () => calNav(1));
 $("#calendar").addEventListener("click", (e) => {
   const cell = e.target.closest("[data-day]"); if (!cell) return;
   calSelected = cell.dataset.day; renderCalendar();
@@ -1848,7 +2011,7 @@ function drawPnlGraph() {
     head.textContent = outs.length ? hv : "—";
     head.className = "growth-head " + (graphMode === "drawdown" ? (_dd > 0 ? "neg" : "pos") : _net >= 0 ? "pos" : "neg");
   }
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
   const W = wrap.clientWidth, H = wrap.clientHeight;
   if (!W || !H) return;
   canvas.width = W * dpr; canvas.height = H * dpr;
@@ -1935,48 +2098,47 @@ function pnlTip(e) {
   if (!best || bd > 60) { tip.classList.add("hidden"); return; }
   tip.textContent = best.label;
   tip.classList.remove("hidden");
-  tip.style.left = Math.min(best.x + 10, rect.width - 190) + "px";
-  tip.style.top = Math.max(0, best.y - 34) + "px";
+  tip.style.left = Math.max(0, Math.min(best.x + 10, rect.width - tip.offsetWidth - 4)) + "px";
+  tip.style.top = (best.y > rect.height - 56 ? Math.max(0, best.y - 40) : best.y + 14) + "px";
 }
 $("#pnl-chart").addEventListener("pointermove", pnlTip);
 $("#pnl-chart").addEventListener("pointerdown", pnlTip);
 $("#pnl-chart").addEventListener("pointerleave", () => $("#pnl-tip").classList.add("hidden"));
 
 /* ---------- Live price poll (5s) + candle timer + session clock ---------- */
+let pollBusy = false;
 async function pollPrices() {
-  if (!unlocked) return;
+  if (!unlocked || pollBusy) return;
+  pollBusy = true;
+  const pairAtStart = selectedPair(), seqAtStart = loadSeq, sess = sessionGen;
   try {
     const mids = await fetchAllMids();
-    if (!unlocked) return;
-    const pairs = new Set([selectedPair(), ...favorites(), ...Object.keys(openPositions())]);
+    if (!unlocked || sess !== sessionGen) return;
+    const pairs = new Set([pairAtStart, ...favorites(), ...Object.keys(openPositions())]);
+    let received = 0;
     for (const pair of pairs) {
       const feed = feedFor(pair);
-      if (feed && mids[feed.coin] != null) priceMap[pair] = +mids[feed.coin];
+      const v = feed ? fin(mids[feed.coin]) : null;
+      if (v > 0) { priceMap[pair] = v; received++; }
     }
-    lastPriceAt = Date.now();
-    const pair = selectedPair();
-    if (priceMap[pair] && chartCandles.length && hoverIdx < 0) {
+    if (received) lastPriceAt = Date.now();   // freshness only when prices actually arrived
+    if (pairAtStart === selectedPair() && seqAtStart === loadSeq &&
+        priceMap[pairAtStart] && chartCandles.length && hoverIdx < 0) {
       const last = chartCandles[chartCandles.length - 1];
-      last.c = priceMap[pair];
+      last.c = priceMap[pairAtStart];
       last.h = Math.max(last.h, last.c); last.l = Math.min(last.l, last.c);
-      priceHeader(last, pair); drawChart();
+      priceHeader(last, pairAtStart); drawChart();
     }
-    renderFavorites(); renderPositions(); checkOutcomes();
+    renderFavorites(); renderPositions(true); checkOutcomes();
   } catch { /* keep last prices */ }
-}
-function tzParts(tz) {
-  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(new Date());
-  const get = (t) => parts.find((p) => p.type === t).value;
-  return { day: get("weekday"), mins: (+get("hour") % 24) * 60 + (+get("minute")) };
-}
-function sessionOpen(tz, start, end) {
-  const { day, mins } = tzParts(tz);
-  return !["Sat", "Sun"].includes(day) && mins >= start && mins < end;
+  finally { pollBusy = false; }
 }
 function tickClock() {
-  if (!unlocked) return;
+  if (!unlocked || document.hidden) return;
   const ms = TF_MS[chartTF];
-  const remain = ms - (Date.now() % ms);
+  const lastT = chartCandles.length ? chartCandles[chartCandles.length - 1].t : null;
+  let remain = lastT ? lastT + ms - Date.now() : ms - (Date.now() % ms);
+  if (!(remain > 0) || remain > ms) remain = ms - (Date.now() % ms);
   const totalSec = Math.floor(remain / 1000);
   const h = Math.floor(totalSec / 3600), m = Math.floor((totalSec % 3600) / 60), sec = totalSec % 60;
   $("#candle-timer").textContent = `⏱${h ? h + ":" + String(m).padStart(2, "0") : m}:${String(sec).padStart(2, "0")}`;
@@ -1990,7 +2152,7 @@ let showLevels = true;
 let monthlyUnit = "pct", advView = "table", breakdownView = "table";
 let rankCache = {}, analyticsSig = "";   // rankCache mirrors the Top 10 scan (see scanResults)
 /* accountBalance (editable) is the $ base; see top of file. */
-const money = (v) => `${v >= 0 ? "+" : "−"}$${Math.abs(v).toFixed(2)}`;
+const money = (v) => fin(v) == null ? "—" : `${v >= 0 ? "+" : "−"}$${Math.abs(v).toFixed(2)}`;
 const pctFmt = (v, d = 2) => v == null || !isFinite(v) ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(d)}%`;
 
 function clockIn(tz) {
@@ -2005,7 +2167,15 @@ function sessionState(tz, start, end, now = new Date()) {
   const open = weekday && mins >= start && mins < end;
   let toChange = null;
   if (open) toChange = end - mins;
-  else if (weekday && mins < start) toChange = start - mins;
+  else {
+    const dayIdx = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 }[day];
+    for (let add = 0; add < 8 && toChange == null; add++) {
+      const d = (dayIdx + add) % 7;
+      if (d > 4) continue;
+      const cand = add * 1440 + start - mins;
+      if (cand > 0) toChange = cand;
+    }
+  }
   return { open, toChange, mins, day };
 }
 function currentSession(now = new Date()) {
@@ -2038,7 +2208,7 @@ function renderSessionBar() {
   const s = currentSession();
   const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Local";
   $("#clock-chips").innerHTML = clockList(localTz)
-    .map((c) => `<span class="clock-chip">${c.label} <b>${clockIn(c.tz)}</b></span>`).join("");
+    .map((c) => `<span class="clock-chip">${esc(c.label)} <b>${clockIn(c.tz)}</b></span>`).join("");
   bar.textContent = s.name;
   const dot = (label, st) => `<span class="dot ${st.open ? "on" : ""}"></span>${label} ${st.open ? "open" : "closed"}${st.toChange != null ? ` · ${st.open ? "closes" : "opens"} ${fmtCountdown(st.toChange)}` : ""}`;
   $("#session-dots").innerHTML = dot("London", s.lon) + dot("New York", s.ny);
@@ -2060,13 +2230,6 @@ function levelLinesFor(pair) {
     { label: "TP1", price: tp1, color: "#16c784" },
     ...(tp2 ? [{ label: "TP2", price: tp2, color: "#16c784", dash: [6, 4] }] : []),
   ].filter((L) => L.price > 0);
-}
-function priceToY(price, hi, lo, plotH) { return ((hi - price) / (hi - lo)) * plotH; }
-/* Style context on chart: POC/VAH/VAL lines, FVG / order-block / value-area bands.
-   Shown for the selected pair whenever that style produced them, even on NO TRADE. */
-function styleOverlayFor(pair) {
-  if (signal.pair !== pair) return { lines: [], zones: [] };
-  return { lines: signal.extraLines || [], zones: signal.zones || [] };
 }
 $("#levels-toggle").addEventListener("click", () => {
   showLevels = !showLevels;
@@ -2090,7 +2253,8 @@ let scanResults = {}, scanAt = 0, scanBusy = false, scanDone = 0, scanFailed = 0
 async function fetchAllMids() {
   const post = (body) => fetch("https://api.hyperliquid.xyz/info", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  }).then((r) => r.json()).catch(() => null);
+    signal: fetchTimeout(8000),
+  }).then((r) => r.ok ? r.json() : null).catch(() => null);
   const [main, xyz] = await Promise.all([post({ type: "allMids" }), post({ type: "allMids", dex: "xyz" })]);
   return { ...(main || {}), ...(xyz || {}) };
 }
@@ -2162,11 +2326,13 @@ async function rankMarkets(force = false) {
   if (!unlocked || scanBusy) return;
   if (!force && scanAt && Date.now() - scanAt < SCAN_RESCAN_MS) { renderRankings(); return; }
   scanBusy = true; scanDone = 0; scanFailed = 0;
+  const sess = sessionGen;
   renderRankings();
   try {
     const mids = await fetchAllMids().catch(() => ({}));
     let lastRender = 0;
     await mapPool(SCAN_PAIRS, SCAN_CONCURRENCY, async (pair) => {
+      if (!unlocked || sess !== sessionGen) return;   // lock aborts remaining scan work
       try {
         const { candles } = await fetchCandles(pair, "1h");
         const feed = FEEDS[pair];
@@ -2184,7 +2350,7 @@ async function rankMarkets(force = false) {
         lastRender = now; renderRankings();
       }
     });
-    scanAt = Date.now();
+    if (unlocked && sess === sessionGen) scanAt = Date.now();
   } finally {
     scanBusy = false;
     if (unlocked) { renderRankings(); renderFavorites(); }
@@ -2193,11 +2359,11 @@ async function rankMarkets(force = false) {
 function rankRow(r, i) {
   const cls = r.verdict === "BUY" ? "buy" : r.verdict === "SELL" ? "sell" : "";
   const sub = r.reason ? `strength ${r.strength}% · ${r.reason}` : `strength ${r.strength || 0}%`;
-  return `<button class="rank-row" data-rank-pair="${r.pair}" title="Open ${r.pair} — full 15m/1h/4h signal">
+  return `<button class="rank-row" data-rank-pair="${esc(r.pair)}" title="Open ${esc(r.pair)} — full 15m/1h/4h signal">
     <span class="rank-no">${i + 1}</span>
-    <span class="rank-pair">${r.pair}<span class="sub">${sub}</span></span>
-    <span class="rank-price">${r.price ? fmt(r.price) : "—"}<span class="sub ${r.changePct >= 0 ? "pos" : "neg"}">${r.changePct == null ? "" : `${r.changePct >= 0 ? "+" : ""}${r.changePct.toFixed(2)}% 24h`}</span></span>
-    <span class="verdict-chip ${cls}">${r.verdict}</span></button>`;
+    <span class="rank-pair">${esc(r.pair)}<span class="sub">${esc(sub)}</span></span>
+    <span class="rank-price">${r.price ? fmt(r.price) : "—"}<span class="sub ${r.changePct >= 0 ? "pos" : "neg"}">${fin(r.changePct) == null ? "" : `${r.changePct >= 0 ? "+" : ""}${r.changePct.toFixed(2)}% 24h`}</span></span>
+    <span class="verdict-chip ${cls}">${esc(r.verdict)}</span></button>`;
 }
 function renderRankings() {
   const favEl = $("#fav-rank"), topEl = $("#tradeable-rank");
@@ -2257,7 +2423,7 @@ function analytics(outs, openPnlUsd = 0, base = accountBalance) {
   const durations = o.filter((x) => x.openT && x.t > x.openT).map((x) => (x.t - x.openT) / 60000);
   let maxWinStreak = 0, maxLossStreak = 0, curW = 0, curL = 0;
   for (const x of o) {
-    if (x.result === "W") { curW++; curL = 0; } else { curL++; curW = 0; }
+    if (x.result === "W") { curW++; curL = 0; } else if (x.result === "L") { curL++; curW = 0; } else { curW = 0; curL = 0; }
     maxWinStreak = Math.max(maxWinStreak, curW); maxLossStreak = Math.max(maxLossStreak, curL);
   }
   return {
@@ -2332,7 +2498,7 @@ function smartInsights(outs, a) {
   }
   const bd = breakdownBySymbol(outs);
   if (bd.length > 1) {
-    out.push({ icon: "🎯", text: `Best pair <b>${bd[0].pair}</b> (${money(bd[0].usd)} est.) · weakest <b>${bd[bd.length - 1].pair}</b> (${money(bd[bd.length - 1].usd)} est.).` });
+    out.push({ icon: "🎯", text: `Best pair <b>${esc(bd[0].pair)}</b> (${money(bd[0].usd)} est.) · weakest <b>${esc(bd[bd.length - 1].pair)}</b> (${money(bd[bd.length - 1].usd)} est.).` });
   }
   const byHour = {};
   for (const o of outs) { const h = new Date(o.t).getHours(); byHour[h] = (byHour[h] || 0) + (o.pnlUsd || 0); }
@@ -2360,12 +2526,12 @@ function openPnlTotal() {
   return total;
 }
 function kv(label, value, cls = "") {
-  return `<div class="kv-row"><span>${label}</span><b class="${cls}">${value}</b></div>`;
+  return `<div class="kv-row"><span>${esc(label)}</span><b class="${esc(cls)}">${esc(value)}</b></div>`;
 }
 function miniBars(rows) {
   const max = Math.max(1, ...rows.map((r) => Math.abs(r.value)));
   return `<div class="mini-bars">` + rows.map((r) => `
-    <div class="mini-bar"><span>${r.label}</span>
+    <div class="mini-bar"><span>${esc(r.label)}</span>
       <span class="track"><span class="fill ${r.value < 0 ? "neg-fill" : ""}" style="display:block;width:${Math.max(2, Math.abs(r.value) / max * 100)}%"></span></span>
       <span class="val ${r.value >= 0 ? "pos" : "neg"}">${money(r.value)}</span></div>`).join("") + `</div>`;
 }
@@ -2449,7 +2615,7 @@ function renderAnalytics() {
   } else {
     bdEl.innerHTML = bd.length
       ? `<table class="stats-table"><thead><tr><th>Symbol</th><th>Long trades</th><th>Long profit</th><th>Short trades</th><th>Short profit</th><th>Total</th><th>Profit</th><th>Won %</th><th>Lost %</th></tr></thead><tbody>` +
-        bd.map((r) => `<tr><td>${r.pair}</td><td>${r.longN}</td><td class="${r.longUsd >= 0 ? "pos" : "neg"}">${money(r.longUsd)}</td>
+        bd.map((r) => `<tr><td>${esc(r.pair)}</td><td>${r.longN}</td><td class="${r.longUsd >= 0 ? "pos" : "neg"}">${money(r.longUsd)}</td>
           <td>${r.shortN}</td><td class="${r.shortUsd >= 0 ? "pos" : "neg"}">${money(r.shortUsd)}</td>
           <td>${r.n}</td><td class="${r.usd >= 0 ? "pos" : "neg"}">${money(r.usd)}</td>
           <td class="pos">${r.w} (${Math.round(r.w / r.n * 100)}%)</td><td class="neg">${r.l} (${Math.round(r.l / r.n * 100)}%)</td></tr>`).join("") +
@@ -2473,7 +2639,6 @@ $("#breakdown-table-btn").addEventListener("click", () => { breakdownView = "tab
   $("#breakdown-table-btn").classList.add("active"); $("#breakdown-chart-btn").classList.remove("active"); });
 $("#breakdown-chart-btn").addEventListener("click", () => { breakdownView = "chart"; analyticsSig = ""; renderAnalytics();
   $("#breakdown-chart-btn").classList.add("active"); $("#breakdown-table-btn").classList.remove("active"); });
-window.addEventListener("resize", () => { if (unlocked) drawPnlGraph(); });
 
 
 document.addEventListener("click", (e) => {
@@ -2517,7 +2682,7 @@ function loadSectionState() {
 }
 function saveSectionState(id, open) {
   const s = loadSectionState(); s[id] = open;
-  try { localStorage.setItem(LS.sections, JSON.stringify(s)); } catch {}
+  try { safeSet(LS.sections, JSON.stringify(s)); } catch {}
 }
 function updateCountBadges(openCount, sentCount) {
   const ob = $("#open-badge"), sb = $("#sent-badge");
@@ -2574,7 +2739,7 @@ function initCollapsibles() {
 let rgTab = localStorage.getItem(LS.rgTab) === "growth" ? "growth" : "results";
 function setRgTab(name, persist = true) {
   rgTab = name === "growth" ? "growth" : "results";
-  if (persist) { try { localStorage.setItem(LS.rgTab, rgTab); } catch {} }
+  if (persist) { try { safeSet(LS.rgTab, rgTab); } catch {} }
   const r = $("#rg-results"), g = $("#rg-growth");
   if (r) r.classList.toggle("hidden", rgTab !== "results");
   if (g) g.classList.toggle("hidden", rgTab !== "growth");

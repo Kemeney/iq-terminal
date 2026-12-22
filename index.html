@@ -6,17 +6,19 @@
 <meta name="color-scheme" content="dark">
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta name="theme-color" content="#0b0e14">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https:; object-src 'none'; base-uri 'none'; form-action 'self'">
 <title>Infinite Quant Terminal</title>
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797930754534">
-<link rel="apple-touch-icon" href="favicon.svg?v=1797930754534">
-<link rel="stylesheet" href="styles.css?v=1797930754534">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797931297917">
+<link rel="apple-touch-icon" href="favicon.svg?v=1797931297917">
+<link rel="stylesheet" href="styles.css?v=1797931297917">
 </head>
 <body>
 
 <!-- PIN GATE: everything else stays hidden until unlocked -->
 <section id="pin-gate" class="pin-gate">
   <div class="pin-card">
-    <img class="pin-icon" src="favicon.svg?v=1797930754534" alt="" width="76" height="76">
+    <img class="pin-icon" src="favicon.svg?v=1797931297917" alt="" width="76" height="76">
     <h1 class="gold pin-name">Infinite Quant Terminal</h1>
     <form id="unlock-form" novalidate>
       <div class="pin-field">
@@ -37,7 +39,7 @@
 
 <dialog id="reset-dialog" aria-labelledby="reset-title">
   <h2 id="reset-title">Reset this device?</h2>
-  <p class="muted">Clears PIN + saved webhook in this browser only.</p>
+  <p class="muted">Clears PIN + saved webhook in this browser only. Journal, results and favorites stay on this device.</p>
   <div class="dialog-actions">
     <button id="reset-cancel" class="ghost">Cancel</button>
     <button id="reset-confirm" class="danger">Reset</button>
@@ -48,7 +50,7 @@
 <main id="app" class="shell hidden">
   <header class="topbar">
     <div class="brand-row">
-      <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797930754534" alt="" width="42" height="42"><h1 class="gold title">Infinite Quant Terminal</h1></div>
+      <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797931297917" alt="" width="42" height="42"><h1 class="gold title">Infinite Quant Terminal</h1></div>
     </div>
     <div class="controls-row">
     <div class="pair-picker">
@@ -320,7 +322,7 @@
   <h2 id="auto-title">Turn on AUTO?</h2>
   <ul class="reset-list">
     <li>Auto-sends BUY/SELL signals from the selected Signal Style to your webhook while this page is open and unlocked — selected pair + favorites.</li>
-    <li>At the selected leverage preset (IQ cap 0.25x; 0.30x/0.50x block AUTO). Max <strong>3 open</strong> sent positions, one per pair, no duplicate pair+side. NO TRADE does nothing.</li>
+    <li>At the selected leverage preset (IQ cap 0.25x; 0.30x/0.50x block AUTO). Max <strong>3 open</strong> sent positions tracked by this terminal, one per pair, no duplicate pair+side. (Positions opened outside this terminal are not counted — check IQ.) NO TRADE does nothing.</li>
     <li>Stops on lock, 5-min relock, or page close. Back to MANUAL after.</li>
     <li>HTTP 200 = accepted, not filled. Verify in IQ.</li>
   </ul>
@@ -340,6 +342,6 @@
   </div>
 </dialog>
 
-<script src="app.js?v=1797930754534" defer></script>
+<script src="app.js?v=1797931297917" defer></script>
 </body>
 </html>
