@@ -880,3 +880,42 @@ dialog{max-height:calc(100dvh - 2rem);overflow:auto}
   .cal-nav .small-btn{min-width:44px}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* ---------- v10: mobile signal banner + visible panels, no inner scrollbars ----------
+   Root cause of the cramped banner: the audit's later @media(max-width:1020px)
+   two-column banner rule overrode the earlier @media(max-width:680px) 1-column
+   rule (same specificity, later in file), squeezing verdict/leverage/send into
+   a narrow left column on phones. Rules below come last and win. */
+@media(max-width:680px){
+  .banner{grid-template-columns:minmax(0,1fr);padding:.95rem;gap:.75rem}
+  .banner-verdict,.banner-detail,.banner-send{grid-column:1/-1;width:100%;min-width:0}
+  .banner-verdict{order:1}
+  .banner-detail{order:2}
+  .banner-send{order:3}
+  .banner .eyebrow{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:.14em}
+  .banner .verdict{font-size:clamp(2.1rem,11vw,2.9rem);white-space:nowrap;line-height:1}
+  .banner .signal-sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .banner .strength{width:100%}
+  .banner .strength-bar{flex:1 1 auto;min-width:0}
+  .banner #strength-val{white-space:nowrap;flex:none}
+  .banner .reasons{display:flex;flex-wrap:wrap;gap:.4rem}
+  .banner .levels{grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
+  .banner .lev-presets{grid-template-columns:repeat(6,minmax(0,1fr));gap:.35rem;width:100%}
+  .banner .lev-chip{min-height:46px;padding:.35rem 0;font-size:.8rem}
+  .banner-send .send{width:100%}
+}
+/* Analytics / Webhook / Settings: visible, full content, page scrolls —
+   no fixed heights and no internal scrollbars. */
+.analytics-grid{align-items:start}
+.analytics-grid .panel,.analytics-grid .insights-panel{height:auto}
+.analytics .panel-scroll{overflow:visible;flex:none;min-height:0}
+.analytics .table-scroll{overflow-x:auto;overflow-y:visible;scrollbar-width:none}
+.analytics .table-scroll::-webkit-scrollbar{display:none}
+.panel-grid [data-collapse="webhook"],.panel-grid [data-collapse="settings"]{height:auto}
+.panel-grid [data-collapse="webhook"] .collapse-body,
+.panel-grid [data-collapse="settings"] .collapse-body{overflow:visible}
+.settings-panel{overflow:visible}
+@media(max-width:680px){
+  .analytics-grid .panel,.analytics-grid .insights-panel{height:auto}
+  .panel-grid [data-collapse="webhook"],.panel-grid [data-collapse="settings"]{height:auto}
+}

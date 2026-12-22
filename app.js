@@ -1,7 +1,7 @@
 "use strict";
 const $ = (s) => document.querySelector(s);
 /* Same localStorage keys as the previous version, so an existing PIN/webhook on a device carries over. */
-const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style", accountBalance: "sc_account_balance", sections: "sc_sections", rgTab: "sc_rg_tab" };
+const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style", accountBalance: "sc_account_balance", sections: "sc_sections", sectionsV2: "sc_sections_defaults_v2", rgTab: "sc_rg_tab" };
 const BLOCKED = new Set(["GBPUSD", "USDJPY"]); // data-only on IQ, never send
 const TF_MS = { "1m": 60e3, "5m": 300e3, "15m": 900e3, "1h": 3600e3, "4h": 14400e3, "1d": 86400e3, "1w": 604800e3 };
 
@@ -187,7 +187,7 @@ function showApp() {
   $("#app").classList.remove("hidden");
   armRelock(); syncPairBtn(); renderAccountBalance(); renderWebhook(); renderPreview(); renderMode(); renderStyleBar(); renderFavorites(); renderPositions();
   loadAll();
-  rankMarkets();   // Top 10 scan on unlock/refresh (5-min gate inside, runs parallel, never blocks)
+  setTimeout(() => { if (unlocked) rankMarkets(); }, 1500); // scan after selected pair loads, so it cannot starve the signal feed
   clearInterval(refreshTimer);
   refreshTimer = setInterval(() => { if (unlocked && !document.hidden) loadAll(); }, 30000);
   clearInterval(priceTimer);
@@ -354,7 +354,7 @@ function cleanCandles(rows) {
 async function fetchHL(coin, tf) {
   const now = Date.now();
   const res = await fetch("https://api.hyperliquid.xyz/info", {
-    method: "POST", headers: { "Content-Type": "application/json" }, signal: fetchTimeout(8000),
+    method: "POST", headers: { "Content-Type": "application/json" }, signal: fetchTimeout(12000),
     body: JSON.stringify({ type: "candleSnapshot", req: { coin, interval: tf, startTime: now - TF_MS[tf] * 320, endTime: now } }),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -379,9 +379,16 @@ function fetchCandles(pair, tf) {
     const feed = feedFor(pair);
     if (!feed) throw new Error("no feed");
     try { return { candles: await fetchHL(feed.coin, tf), label: feed.label }; }
-    catch (e) {
-      if (CRYPTO.has(pair)) return { candles: await fetchBinance(pair, tf), label: `Binance ${BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT")} (fallback)` };
-      throw e;
+    catch (e1) {
+      /* one retry: mobile networks + parallel Top-10 scan can make a single
+         request time out even though the feed itself is fine */
+      try {
+        await new Promise((r) => setTimeout(r, 700));
+        return { candles: await fetchHL(feed.coin, tf), label: feed.label };
+      } catch (e) {
+        if (CRYPTO.has(pair)) return { candles: await fetchBinance(pair, tf), label: `Binance ${BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT")} (fallback)` };
+        throw e;
+      }
     }
   })();
   candleCache.set(key, { at: Date.now(), promise });
@@ -1289,7 +1296,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 /* ---------- Load chart + signal ---------- */
-let loadSeq = 0;
+let loadSeq = 0, loadFails = 0, loadRetryTimer = null;
 async function loadAll() {
   if (!unlocked) return;
   const pair = selectedPair(), seq = ++loadSeq;
@@ -1326,6 +1333,7 @@ async function loadAll() {
       renderFavorites(); renderPositions();
       return;
     }
+    loadFails = 0;
     chartCandles = byTF[chartTF]; hoverIdx = -1;
     $("#chart-msg").classList.add("hidden");
     const fl = $("#feed-label");
@@ -1359,9 +1367,15 @@ async function loadAll() {
     $("#feed-label").textContent = "No feed"; $("#feed-label").title = "Feed: unavailable";
     priceHeader(null, pair);
     styleResults = {}; stylePair = ""; lastSignalData = null; renderStyleBar();
+    const knownNoFeed = KNOWN_PAIRS.has(pair) && !FEEDS[pair];
     renderSignal({ verdict: "NO TRADE", side: null, pair, entry: null, R: null, style: selectedStyle,
-      reasons: [{ text: "No live feed for this pair — no signal can be computed", cls: "down" }],
-      why: "Feed unavailable — manual send only." }, "unavailable");
+      reasons: [{ text: knownNoFeed ? "No public feed for this pair — manual send only"
+        : "Feed temporarily unavailable — retrying automatically", cls: "down" }],
+      why: knownNoFeed ? "No public feed — manual send only." : "Feed hiccup — retrying…" }, "unavailable");
+    if (!knownNoFeed && ++loadFails <= 3) {
+      clearTimeout(loadRetryTimer);
+      loadRetryTimer = setTimeout(() => { if (unlocked && selectedPair() === pair) loadAll(); }, 8000);
+    }
     renderFavorites(); renderPositions(); refreshQuotes(); rankMarkets();
   }
 }
@@ -2664,13 +2678,14 @@ renderAccountBalance();
 
 /* ---------- Collapsible sections (accordion) + Results & Growth tabs ---------- */
 /* Default open unless listed false. User choices persist in localStorage.
-   Default hidden: webhook, manual, analytics, open signals, sent signals.
+   Default hidden: manual, open signals, sent signals.
+   Analytics, webhook and settings are visible by default.
    Entry Signal + chart are never collapsible. Collapsing stops nothing:
    timers/scans keep running, canvases redraw on expand. */
 const SECTION_DEFAULTS = {
   "results-growth": true, "calendar": true, "favorites": true, "tradeable": true,
-  "open-signals": false, "sent-signals": false, "analytics": false,
-  "manual": false, "webhook": false, "settings": false,
+  "open-signals": false, "sent-signals": false, "analytics": true,
+  "manual": false, "webhook": true, "settings": true,
 };
 function resolveSectionOpen(id, stored) {
   if (stored && typeof stored[id] === "boolean") return stored[id];
@@ -2679,6 +2694,19 @@ function resolveSectionOpen(id, stored) {
 function loadSectionState() {
   try { const s = JSON.parse(localStorage.getItem(LS.sections) || "null");
     return s && typeof s === "object" ? s : {}; } catch { return {}; }
+}
+/* One-time migration (2026-12-22): user wants Analytics/Webhook/Settings
+   visible — drop any previously persisted collapsed choice for those three
+   once; future toggles are respected again. */
+function migrateSectionDefaults(stored) {
+  try {
+    if (localStorage.getItem(LS.sectionsV2)) return stored;
+    const next = { ...stored };
+    delete next.analytics; delete next.webhook; delete next.settings;
+    safeSet(LS.sections, JSON.stringify(next));
+    safeSet(LS.sectionsV2, "1");
+    return next;
+  } catch { return stored; }
 }
 function saveSectionState(id, open) {
   const s = loadSectionState(); s[id] = open;
@@ -2706,7 +2734,7 @@ function setSectionOpen(el, open, opts = {}) {
   if (open) requestAnimationFrame(() => { drawPnlGraph(); drawChart(); });
 }
 function initCollapsibles() {
-  const stored = loadSectionState();
+  const stored = migrateSectionDefaults(loadSectionState());
   document.querySelectorAll("[data-collapse]").forEach((el) => {
     const id = el.dataset.collapse;
     let head = el.querySelector(":scope > .panel-head, :scope > .analytics-head");
