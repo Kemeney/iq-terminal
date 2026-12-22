@@ -1,0 +1,56 @@
+rules_version = '2';
+// Infinite Quant Terminal — owner-approval gate.
+// Owner: vkimny@gmail.com (verified Google account). Everyone else starts
+// "pending" and cannot read/write terminal state until approved.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isOwner() {
+      return signedIn()
+        && request.auth.token.email == 'vkimny@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+    function isSelf(uid) { return signedIn() && request.auth.uid == uid; }
+    function validProfile(d) {
+      return d.keys().hasOnly(['email','name','photo','status','role','createdAt','lastSeen','decidedAt','decidedBy'])
+        && d.email is string && d.email.size() <= 200
+        && d.name is string && d.name.size() <= 200
+        && d.photo is string && d.photo.size() <= 1000
+        && d.status in ['pending','approved','rejected']
+        && d.role in ['owner','user'];
+    }
+
+    match /users/{uid} {
+      // Create own profile only, as pending/user — except the owner account.
+      allow create: if isSelf(uid) && validProfile(request.resource.data)
+        && request.resource.data.email == request.auth.token.email
+        && ((request.resource.data.status == 'pending' && request.resource.data.role == 'user')
+            || (isOwner() && request.resource.data.status == 'approved' && request.resource.data.role == 'owner'));
+      allow read: if isSelf(uid) || isOwner();
+      // Users may refresh name/photo/email/lastSeen but NEVER status/role.
+      allow update: if isOwner() && validProfile(request.resource.data)
+        || (isSelf(uid) && validProfile(request.resource.data)
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['email','name','photo','lastSeen'])
+            && request.resource.data.email == request.auth.token.email);
+      allow delete: if isOwner();
+
+      // Synced terminal state: own uid AND approved (or owner). Size-capped.
+      match /private/{doc} {
+        function approved() {
+          return isOwner()
+            || (isSelf(uid)
+                && get(/databases/$(database)/documents/users/$(uid)).data.status == 'approved');
+        }
+        allow read: if approved();
+        allow create, update: if approved()
+          && request.resource.data.keys().hasOnly(['data','updatedAt'])
+          && request.resource.data.data is map
+          && request.resource.data.data.size() <= 20
+          && request.resource.data.updatedAt is number;
+        allow delete: if isSelf(uid) || isOwner();
+      }
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

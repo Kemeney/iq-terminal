@@ -1031,3 +1031,32 @@ dialog.dialog-fallback::before{content:"";position:fixed;inset:0;background:rgba
 @media(max-width:400px){
   .controls-row .iq-btn,.controls-row .share-btn,.controls-row .info-btn,.controls-row .lock-btn{width:36px;height:40px;min-height:40px}
 }
+
+/* ---------- Firebase auth gate / admin ---------- */
+.auth-card{text-align:center}
+.auth-card .pin-icon{margin:0 auto}
+.auth-state{display:flex;flex-direction:column;align-items:center;gap:.7rem;margin-top:1rem}
+.auth-state .muted{margin:0}
+.google-btn{display:flex;align-items:center;justify-content:center;gap:.65rem;width:100%;min-height:52px;background:#fff;color:#1f1f1f;font-weight:700;border-color:#dadce0;font-size:1rem}
+.google-btn:hover:not(:disabled){background:#f8f9fa;border-color:#c4c9d1}
+.auth-note{line-height:1.5}
+.auth-status{font-size:1.08rem;font-weight:800;margin:0}
+.auth-status.error{color:var(--red)}
+.auth-signout{min-width:8rem}
+#auth-retry{margin-top:.6rem}
+.brand-row{display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap}
+.user-chip{display:flex;align-items:center;gap:.45rem;margin-left:auto;font-size:.85rem;color:var(--muted);min-width:0}
+.user-chip img{border-radius:50%;border:1px solid var(--line2);object-fit:cover}
+.user-chip #user-name{max-width:11rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.admin-users{display:flex;flex-direction:column;gap:.5rem}
+.admin-row{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:.55rem .7rem}
+.admin-row img{border-radius:50%;object-fit:cover}
+.admin-who{flex:1;min-width:10rem}
+.admin-who b{display:block}
+.admin-who span{color:var(--muted);font-size:.8rem;word-break:break-all}
+.status-chip{border:1px solid var(--line2);border-radius:999px;padding:.15rem .6rem;font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em}
+.status-chip.pending{color:var(--orange);border-color:rgba(240,161,60,.5)}
+.status-chip.approved{color:var(--green);border-color:rgba(22,199,132,.5)}
+.status-chip.rejected{color:var(--red);border-color:rgba(246,70,93,.5)}
+.admin-actions{display:flex;gap:.4rem;flex-wrap:wrap}
+@media (max-width:640px){.user-chip #user-name{display:none}}

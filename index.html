@@ -7,18 +7,44 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta name="theme-color" content="#0b0e14">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https:; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.googleusercontent.com; connect-src https: wss:; frame-src https://iq-terminal.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'none'; form-action 'self'">
 <title>Infinite Quant Terminal</title>
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797934699039">
-<link rel="apple-touch-icon" href="favicon.svg?v=1797934699039">
-<link rel="stylesheet" href="styles.css?v=1797934699039">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797935600000">
+<link rel="apple-touch-icon" href="favicon.svg?v=1797935600000">
+<link rel="stylesheet" href="styles.css?v=1797935600000">
 </head>
 <body>
 
-<!-- PIN GATE: everything else stays hidden until unlocked -->
-<section id="pin-gate" class="pin-gate">
+<!-- AUTH GATE: Google sign-in + owner approval before anything else -->
+<section id="auth-gate" class="pin-gate">
+  <div class="pin-card auth-card">
+    <img class="pin-icon" src="favicon.svg?v=1797935600000" alt="" width="76" height="76">
+    <h1 class="gold pin-name">Infinite Quant Terminal</h1>
+    <div id="auth-loading" class="auth-state"><span class="spinner" aria-hidden="true"></span><p class="muted">Checking sign-in…</p></div>
+    <div id="auth-login" class="auth-state hidden">
+      <button type="button" id="google-signin" class="google-btn"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.9-.1-1.5-.3-2.2H12v4.3h6.5c-.1 1.1-.8 2.7-2.4 3.8l3.7 2.9c2.2-2.1 3.7-5.1 3.7-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.7-2.9c-1 .7-2.4 1.2-4.2 1.2-3.2 0-5.9-2.1-6.8-5L1.3 17.3C3.3 21.3 7.3 24 12 24z"/><path fill="#FBBC05" d="M5.2 14.4c-.2-.7-.4-1.5-.4-2.4s.1-1.7.4-2.4L1.3 6.7C.5 8.3 0 10.1 0 12s.5 3.7 1.3 5.3l3.9-2.9z"/><path fill="#EA4335" d="M12 4.7c1.8 0 3 .8 3.7 1.4l3.3-3.2C17.9 1.1 15.2 0 12 0 7.3 0 3.3 2.7 1.3 6.7l3.9 2.9c.9-2.9 3.6-4.9 6.8-4.9z"/></svg>Sign in with Google</button>
+      <p class="muted small auth-note">Access needs owner approval. Your PIN and webhook stay in your own browser.</p>
+    </div>
+    <div id="auth-waiting" class="auth-state hidden">
+      <p class="auth-status">⏳ Waiting for owner approval</p>
+      <p class="muted small" id="auth-waiting-who"></p>
+      <p class="muted small">This screen updates automatically once approved.</p>
+      <button type="button" class="ghost auth-signout">Sign out</button>
+    </div>
+    <div id="auth-rejected" class="auth-state hidden">
+      <p class="auth-status error">Access not approved</p>
+      <p class="muted small" id="auth-rejected-who"></p>
+      <button type="button" class="ghost auth-signout">Sign out</button>
+    </div>
+    <p id="auth-message" class="message" role="status" aria-live="polite"></p>
+    <button type="button" id="auth-retry" class="ghost hidden">Retry connection</button>
+  </div>
+</section>
+
+<!-- PIN GATE: shown only after Google sign-in + owner approval -->
+<section id="pin-gate" class="pin-gate hidden">
   <div class="pin-card">
-    <img class="pin-icon" src="favicon.svg?v=1797934699039" alt="" width="76" height="76">
+    <img class="pin-icon" src="favicon.svg?v=1797935600000" alt="" width="76" height="76">
     <h1 class="gold pin-name">Infinite Quant Terminal</h1>
     <form id="unlock-form" novalidate>
       <div class="pin-field">
@@ -50,7 +76,8 @@
 <main id="app" class="shell hidden">
   <header class="topbar">
     <div class="brand-row">
-      <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797934699039" alt="" width="42" height="42"><h1 class="gold title">Infinite Quant Terminal</h1></div>
+      <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797935600000" alt="" width="42" height="42"><h1 class="gold title">Infinite Quant Terminal</h1></div>
+      <div id="user-chip" class="user-chip hidden"><img id="user-avatar" alt="" width="28" height="28"><span id="user-name"></span><button type="button" id="sign-out" class="ghost small-btn" title="Sign out">Sign out</button></div>
     </div>
     <div class="controls-row">
     <div class="pair-picker">
@@ -319,6 +346,11 @@
       </details>
     </article>
   </section>
+  <section id="admin-panel" class="panel admin-panel hidden" aria-label="Access approvals">
+    <div class="panel-head"><h2>👑 Access approvals</h2><span class="muted small">owner only · live</span></div>
+    <div id="admin-users" class="admin-users"><div class="empty">Loading users…</div></div>
+    <p id="admin-message" class="message" role="status"></p>
+  </section>
   <footer class="site-footer">© xaugorithm 2026</footer>
 </main>
 <div id="toasts" class="toasts" aria-live="polite"></div>
@@ -347,6 +379,6 @@
   </div>
 </dialog>
 
-<script src="app.js?v=1797934699039" defer></script>
+<script src="app.js?v=1797935600000" defer></script>
 </body>
 </html>

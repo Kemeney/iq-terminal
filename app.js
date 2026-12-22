@@ -1,7 +1,7 @@
 "use strict";
 const $ = (s) => document.querySelector(s);
 /* Same localStorage keys as the previous version, so an existing PIN/webhook on a device carries over. */
-const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style", accountBalance: "sc_account_balance", sections: "sc_sections", sectionsV2: "sc_sections_defaults_v2", rgTab: "sc_rg_tab", feedSources: "sc_feed_sources", feedSource: "sc_feed_source" };
+const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style", accountBalance: "sc_account_balance", sections: "sc_sections", sectionsV2: "sc_sections_defaults_v2", rgTab: "sc_rg_tab", feedSources: "sc_feed_sources", feedSource: "sc_feed_source", syncUpdatedAt: "sc_sync_updated_at" };
 const BLOCKED = new Set(["GBPUSD", "USDJPY"]); // data-only on IQ, never send
 const TF_MS = { "1m": 60e3, "5m": 300e3, "15m": 900e3, "1h": 3600e3, "4h": 14400e3, "1d": 86400e3, "1w": 604800e3 };
 
@@ -62,7 +62,17 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const fin = (v, fb = null) => { if (v === null || v === undefined || v === "") return fb; const n = Number(v); return Number.isFinite(n) ? n : fb; };
 const PAIR_RE = /^[A-Z0-9]{3,14}$/;
 let sessionGen = 0;   // bumped on lock: async completions from before lock must not write state
-function safeSet(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } }
+/* Cloud sync (Firebase): journal/settings only — webhook + PIN NEVER sync. */
+const SYNC_KEYS = ["journal", "outcomes", "favorites", "style", "accountBalance", "sections", "rgTab", "feedSource"];
+let applyingCloud = false, syncTimer = null;
+function safeSet(k, v) {
+  try { localStorage.setItem(k, v); } catch { return false; }
+  if (!applyingCloud && SYNC_KEYS.some((name) => LS[name] === k)) {
+    try { localStorage.setItem(LS.syncUpdatedAt, String(Date.now())); } catch {}
+    if (typeof scheduleCloudSync === "function") scheduleCloudSync();
+  }
+  return true;
+}
 function msg(sel, text, kind = "") { const e = $(sel); if (e) { e.textContent = text; e.className = `message ${kind}`.trim(); } }
 function webhook() { return localStorage.getItem(LS.webhook) || ""; }
 /* Editable account balance: $ estimates rescale from stored % (default $10,000). */
@@ -185,6 +195,7 @@ function renderPinGate() {
   }
 }
 function showApp() {
+  if (!authApproved) return;   // Google sign-in + owner approval required first
   unlocked = true;
   $("#pin-gate").classList.add("hidden");
   $("#app").classList.remove("hidden");
@@ -217,9 +228,10 @@ function lock() {
   chartCandles = []; signal = { verdict: "NO TRADE", pair: "", entry: null, R: null, side: null, style: selectedStyle, zones: [], extraLines: [] };
   styleResults = {}; stylePair = ""; lastSignalData = null;
   $("#app").classList.add("hidden");          // hide signal, chart, webhook — everything
-  $("#pin-gate").classList.remove("hidden");
+  if (authApproved) { $("#auth-gate").classList.add("hidden"); $("#pin-gate").classList.remove("hidden"); }
+  else { $("#pin-gate").classList.add("hidden"); $("#auth-gate").classList.remove("hidden"); }
   $("#pin").value = ""; $("#pin-confirm").value = ""; renderPinGate();
-  setTimeout(() => $("#pin").focus(), 50);
+  if (authApproved) setTimeout(() => $("#pin").focus(), 50);
 }
 function armRelock() {
   clearTimeout(relockTimer);
@@ -234,6 +246,7 @@ for (const ev of ["pointerdown", "keydown", "touchstart", "wheel"]) {
 }
 $("#unlock-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (!authApproved) { msg("#pin-message", "Sign in and get owner approval first.", "error"); return; }
   const pin = $("#pin").value.trim();
   const confirm = $("#pin-confirm").value.trim();
   $("#pin").value = ""; $("#pin-confirm").value = "";
@@ -3177,3 +3190,230 @@ setRgTab(rgTab, false);
 /* Initial state: PIN gate only */
 renderStyleBar();
 renderPinGate();
+
+/* ---------- Firebase login + owner approval gate ----------
+   Google sign-in first; new users land as "pending" in Firestore and the
+   terminal stays hidden until the owner approves them in the admin panel.
+   Approved users then use the existing local PIN gate. Webhook URL and PIN
+   hash are NEVER synced — they stay in this browser only. */
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyASVQ5coG-ajqcBN1sit0lxFb9CetS8gzs",
+  authDomain: "iq-terminal.firebaseapp.com",
+  projectId: "iq-terminal",
+  storageBucket: "iq-terminal.firebasestorage.app",
+  messagingSenderId: "478440936248",
+  appId: "1:478440936248:web:b76eed49f656c85734a7cd",
+};
+const OWNER_EMAIL = "vkimny@gmail.com";
+const FIREBASE_SDK = "12.6.0";
+let authApproved = false, authUser = null, authProfile = null, fb = null;
+let unsubProfile = null, unsubAdmin = null, cloudReady = false;
+
+function isOwnerEmail(email) { return String(email || "").toLowerCase() === OWNER_EMAIL; }
+/* Pure gate state machine (harness-tested):
+   signed-out | pending | approved | rejected | owner */
+function gateState(user, profile) {
+  if (!user) return "signed-out";
+  if (isOwnerEmail(user.email)) return "owner";
+  const st = profile && profile.status;
+  if (st === "approved") return "approved";
+  if (st === "rejected") return "rejected";
+  return "pending";
+}
+/* Sync payload: whitelisted keys only — webhook/PIN can never leak in. */
+function syncPayloadFromStorage(get) {
+  const data = {};
+  for (const name of SYNC_KEYS) { const v = get(LS[name]); if (v != null) data[name] = String(v); }
+  return { data, updatedAt: Number(get(LS.syncUpdatedAt)) || 0 };
+}
+function authShow(state) {
+  for (const id of ["#auth-loading", "#auth-login", "#auth-waiting", "#auth-rejected"])
+    $(id).classList.toggle("hidden", id !== "#auth-" + state);
+  $("#auth-gate").classList.remove("hidden");
+  $("#pin-gate").classList.add("hidden");
+  $("#app").classList.add("hidden");
+}
+function authMsg(text, kind = "") { msg("#auth-message", text, kind); }
+function renderUserChip() {
+  const chip = $("#user-chip");
+  if (!authUser) { chip.classList.add("hidden"); return; }
+  chip.classList.remove("hidden");
+  $("#user-name").textContent = authUser.displayName || authUser.email || "";
+  const av = $("#user-avatar");
+  if (authUser.photoURL) { av.src = authUser.photoURL; av.classList.remove("hidden"); }
+  else av.classList.add("hidden");
+}
+async function enterApproved() {
+  authApproved = true;
+  renderUserChip();
+  $("#admin-panel").classList.toggle("hidden", gateState(authUser, authProfile) !== "owner");
+  if (gateState(authUser, authProfile) === "owner") startAdminListener();
+  await cloudLoadOrUpload();
+  if (!authApproved) return;   // revoked while loading
+  if (!unlocked) {   // approved -> existing local PIN gate
+    $("#auth-gate").classList.add("hidden");
+    $("#pin-gate").classList.remove("hidden");
+    renderPinGate();
+    setTimeout(() => $("#pin").focus(), 50);
+  }
+}
+function leaveApproved(state) {
+  const wasApproved = authApproved;
+  authApproved = false; cloudReady = false;
+  clearTimeout(syncTimer);
+  if (unsubAdmin) { unsubAdmin(); unsubAdmin = null; }
+  $("#admin-panel").classList.add("hidden");
+  if (unlocked || wasApproved) lock();       // lock() shows auth gate when not approved
+  if (state === "waiting" || state === "rejected") {
+    const who = `${authUser?.displayName || ""} ${authUser?.email ? "(" + authUser.email + ")" : ""}`.trim();
+    $("#auth-" + state + "-who").textContent = who;
+  }
+  authShow(state);
+  renderUserChip();
+}
+async function ensureProfile(user) {
+  const ref = fb.doc(fb.db, "users", user.uid);
+  const snap = await fb.getDoc(ref);
+  const base = { email: user.email || "", name: user.displayName || "", photo: user.photoURL || "", lastSeen: Date.now() };
+  if (!snap.exists()) {
+    const owner = isOwnerEmail(user.email);
+    await fb.setDoc(ref, { ...base, status: owner ? "approved" : "pending",
+      role: owner ? "owner" : "user", createdAt: Date.now() });
+  } else {
+    await fb.updateDoc(ref, base).catch(() => {});   // profile refresh; status untouched
+  }
+  return ref;
+}
+function startAdminListener() {
+  if (unsubAdmin || !fb) return;
+  unsubAdmin = fb.onSnapshot(fb.collection(fb.db, "users"), (snap) => {
+    const order = { pending: 0, approved: 1, rejected: 2 };
+    const users = snap.docs.map((d) => ({ uid: d.id, ...d.data() }))
+      .sort((a, b) => (order[a.status] ?? 3) - (order[b.status] ?? 3) || (a.createdAt || 0) - (b.createdAt || 0));
+    $("#admin-users").innerHTML = users.length ? users.map((u) => `
+      <div class="admin-row">
+        ${u.photo ? `<img src="${esc(u.photo)}" alt="" width="34" height="34">` : ""}
+        <div class="admin-who"><b>${esc(u.name || "—")}${u.role === "owner" ? " 👑" : ""}</b><span>${esc(u.email || "")}</span></div>
+        <span class="status-chip ${esc(u.status || "pending")}">${esc(u.status || "pending")}</span>
+        <span class="admin-actions">
+          ${u.status !== "approved" ? `<button type="button" class="primary small-btn" data-admin="approved" data-uid="${esc(u.uid)}">Approve</button>` : ""}
+          ${u.status === "pending" ? `<button type="button" class="danger small-btn" data-admin="rejected" data-uid="${esc(u.uid)}">Reject</button>` : ""}
+          ${u.status === "approved" && u.role !== "owner" ? `<button type="button" class="ghost small-btn" data-admin="rejected" data-uid="${esc(u.uid)}">Revoke</button>` : ""}
+        </span>
+      </div>`).join("") : `<div class="empty">No users yet.</div>`;
+    $("#admin-users").querySelectorAll("[data-admin]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        try {
+          await fb.updateDoc(fb.doc(fb.db, "users", b.dataset.uid),
+            { status: b.dataset.admin, decidedAt: Date.now(), decidedBy: authUser.email });
+          msg("#admin-message", "Updated.", "success");
+        } catch (e) { msg("#admin-message", "Update failed: " + (e.code || e.message), "error"); b.disabled = false; }
+      }));
+  }, (e) => msg("#admin-message", "User list failed: " + (e.code || e.message) + " — check Firestore rules are deployed.", "error"));
+}
+/* ----- Cloud sync: users/{uid}/private/state (approved only) ----- */
+function scheduleCloudSync() {
+  if (!cloudReady || !authApproved || !fb || !authUser) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(uploadCloudState, 1500);
+}
+async function uploadCloudState() {
+  if (!cloudReady || !authApproved || !fb || !authUser) return;
+  try {
+    const payload = syncPayloadFromStorage((k) => localStorage.getItem(k));
+    await fb.setDoc(fb.doc(fb.db, "users", authUser.uid, "private", "state"),
+      { ...payload, updatedAt: payload.updatedAt || Date.now() });
+  } catch (e) { console.warn("cloud sync failed", e.code || e.message); }
+}
+async function cloudLoadOrUpload() {
+  if (!fb || !authUser) return;
+  try {
+    const snap = await fb.getDoc(fb.doc(fb.db, "users", authUser.uid, "private", "state"));
+    const localAt = Number(localStorage.getItem(LS.syncUpdatedAt)) || 0;
+    if (snap.exists() && (snap.data().updatedAt || 0) > localAt && snap.data().data) {
+      applyingCloud = true;
+      for (const name of SYNC_KEYS) {
+        const v = snap.data().data[name];
+        if (typeof v === "string") { try { localStorage.setItem(LS[name], v); } catch {} }
+      }
+      try { localStorage.setItem(LS.syncUpdatedAt, String(snap.data().updatedAt)); } catch {}
+      applyingCloud = false;
+      accountBalance = loadAccountBalance();
+      selectedStyle = STYLE_IDS.includes(localStorage.getItem(LS.style)) ? localStorage.getItem(LS.style) : selectedStyle;
+      renderAccountBalance(); renderStyleBar(); renderFeedSources(); renderFavorites(); renderPositions();
+      const stored = loadSectionState();
+      document.querySelectorAll("[data-collapse]").forEach((el) =>
+        setSectionOpen(el, resolveSectionOpen(el.dataset.collapse, stored), {}));
+      setRgTab(localStorage.getItem(LS.rgTab) === "growth" ? "growth" : "results", false);
+    }
+    cloudReady = true;
+    if (!snap.exists() || localAt > (snap.data()?.updatedAt || 0)) uploadCloudState();
+  } catch (e) {
+    cloudReady = true;   // sync is best-effort; never block the terminal
+    console.warn("cloud load failed", e.code || e.message);
+  }
+}
+async function initAuth() {
+  authShow("loading"); authMsg(""); $("#auth-retry").classList.add("hidden");
+  try {
+    const [appMod, authMod, fsMod] = await Promise.all([
+      import(`https://www.gstatic.com/firebasejs/${FIREBASE_SDK}/firebase-app.js`),
+      import(`https://www.gstatic.com/firebasejs/${FIREBASE_SDK}/firebase-auth.js`),
+      import(`https://www.gstatic.com/firebasejs/${FIREBASE_SDK}/firebase-firestore.js`),
+    ]);
+    const app = appMod.initializeApp(FIREBASE_CONFIG);
+    fb = { auth: authMod.getAuth(app), db: fsMod.getFirestore(app), ...authMod, ...fsMod };
+    await fb.getRedirectResult(fb.auth).catch(() => null);
+    fb.onAuthStateChanged(fb.auth, async (user) => {
+      if (unsubProfile) { unsubProfile(); unsubProfile = null; }
+      authUser = user; authProfile = null;
+      if (!user) { leaveApproved("login"); return; }
+      authShow("loading");
+      try {
+        const ref = await ensureProfile(user);
+        unsubProfile = fb.onSnapshot(ref, (snap) => {
+          authProfile = snap.exists() ? snap.data() : null;
+          const st = gateState(authUser, authProfile);
+          if (st === "approved" || st === "owner") { if (!authApproved) enterApproved(); else renderUserChip(); }
+          else leaveApproved(st === "rejected" ? "rejected" : "waiting");
+        }, (e) => {
+          authShow("login");
+          authMsg("Could not read your access status (" + (e.code || e.message) + "). Firestore rules may not be deployed yet.", "error");
+          $("#auth-retry").classList.remove("hidden");
+        });
+      } catch (e) {
+        authShow("login");
+        authMsg("Sign-in worked but access check failed (" + (e.code || e.message) + "). Firestore rules may not be deployed yet.", "error");
+        $("#auth-retry").classList.remove("hidden");
+      }
+    });
+  } catch (e) {
+    fb = null;
+    authShow("login");
+    authMsg("Could not load sign-in (network?). Check connection and retry — terminal stays locked.", "error");
+    $("#auth-retry").classList.remove("hidden");
+  }
+}
+$("#google-signin").addEventListener("click", async () => {
+  if (!fb) { initAuth(); return; }
+  authMsg("");
+  try {
+    await fb.signInWithPopup(fb.auth, new fb.GoogleAuthProvider());
+  } catch (e) {
+    if (e.code === "auth/popup-blocked" || e.code === "auth/operation-not-supported-in-this-environment") {
+      try { await fb.signInWithRedirect(fb.auth, new fb.GoogleAuthProvider()); return; } catch {}
+    }
+    if (e.code !== "auth/popup-closed-by-user" && e.code !== "auth/cancelled-popup-request")
+      authMsg("Sign-in failed: " + (e.code || e.message), "error");
+  }
+});
+document.querySelectorAll(".auth-signout").forEach((b) =>
+  b.addEventListener("click", () => { if (fb) fb.signOut(fb.auth); }));
+$("#sign-out").addEventListener("click", async () => {
+  if (unlocked) lock();
+  authApproved = false;
+  if (fb) await fb.signOut(fb.auth).catch(() => {});
+});
+$("#auth-retry").addEventListener("click", initAuth);
+initAuth();

@@ -103,3 +103,30 @@ scanned time/count shown. AUDUSD/USDCAD excluded (no feed, manual send only).
   anyone with device/devtools access can clear them; the PIN is a casual
   lock, not account security. GitHub Pages cannot set frame-ancestors /
   clickjacking headers. HTTP 200 = accepted, not filled. Verify in IQ.
+
+## Login + owner approval (Firebase)
+
+Sign-in is Google-only via Firebase Auth (project `iq-terminal`). New users
+are created in Firestore as `users/{uid}` with `status: "pending"` and see a
+waiting screen — the terminal stays hidden until the owner
+(vkimny@gmail.com) approves them in the in-terminal **Access approvals**
+panel (owner only). Approved users then use the existing local PIN gate.
+Journal/outcomes/favorites/settings sync to `users/{uid}/private/state`;
+**webhook URL and PIN hash never sync** — they stay in each browser.
+
+### Deploy Firestore rules (required once)
+
+Rules live in `firestore.rules`. Until they are deployed, sign-in works but
+the access check fails and nobody (including the owner) gets in.
+
+Option A — Firebase Console: Firestore Database → Rules → paste the contents
+of `firestore.rules` → Publish.
+
+Option B — Firebase CLI (logged in as the project owner):
+
+    npm i -g firebase-tools
+    firebase login
+    firebase deploy --only firestore:rules --project iq-terminal
+
+Also confirm in Firebase Console → Authentication → Settings → Authorized
+domains includes `xaugorithm.github.io`, and Google provider is enabled.
