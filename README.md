@@ -1,6 +1,21 @@
 # IQ Terminal
 
-Responsive manual signal sender: Pair -> Short/Long/Close -> Leverage.
-Payload: {pair, side, leverage, target_leverage}. No source field.
-Webhook URL and PIN are stored only in the browser (localStorage), never in this repo.
-HTTP 200 = accepted, not filled. Verify in IQ.
+Dark charting terminal with a Mekus BUY/SELL/NO TRADE signal banner at the top
+and a manual Pair -> Short/Long/Close -> Leverage sender.
+
+- PIN gate first: chart, signal and webhook stay hidden until unlocked;
+  5 minutes without activity locks everything again.
+  PIN is set per device, stored only as a salted hash in localStorage;
+  3 wrong attempts = 24-hour cooldown.
+- Signal: EMA21/89 trend must agree on 15m + 1h + 4h, 1h ATR volatility
+  gate must be normal, and price must not be overextended from 1h EMA21,
+  else NO TRADE. Levels SL 1R / TP1 2R / TP2 4R, R = 1h ATR(14).
+- Chart: canvas candles, EMA21/EMA89, volume, last-price line, crosshair.
+  Feeds are public Hyperliquid candleSnapshot (xyz dex for GOLD/SILVER/EUR/
+  CL/XYZ100), Binance klines as crypto fallback. Pairs with no public feed
+  show "feed unavailable" and keep the manual sender working.
+- Payload: {pair, side, leverage, target_leverage}. No source field.
+  Leverage >0 to 0.25x, default 0.10x. GBPUSD/USDJPY blocked (data-only).
+- Webhook URL is pasted once and stored only in the browser (localStorage),
+  never in this repo. Nothing auto-sends; every send confirms first.
+- HTTP 200 = accepted, not filled. Verify in IQ.
