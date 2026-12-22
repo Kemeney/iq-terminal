@@ -757,3 +757,17 @@ html,body{overflow-x:clip;max-width:100%}
   .brand .title{font-size:1.05rem}
   .controls-row{gap:.35rem}
 }
+
+/* Top 10 most tradeable scan */
+.scan-sub{font-size:.68rem;line-height:1.35;margin:.1rem 0 .15rem}
+.scan-status{font-size:.68rem;margin-bottom:.25rem}
+.scan-foot{font-size:.66rem;padding-top:.35rem;border-top:1px solid var(--line)}
+#tradeable-rank .rank-row{min-height:44px;padding:.42rem .2rem}
+#scan-refresh:disabled{opacity:.55}
+@media(max-width:680px){
+  .scan-sub{font-size:.64rem}
+  #tradeable-rank .rank-row{grid-template-columns:auto minmax(0,1fr) auto auto;gap:.42rem}
+  #tradeable-rank .rank-price{display:block;text-align:right;font-size:.8rem}
+  #tradeable-rank .rank-pair .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.66rem}
+  #tradeable-rank .verdict-chip{font-size:.66rem;padding:.16rem .42rem}
+}

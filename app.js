@@ -162,6 +162,7 @@ function showApp() {
   $("#app").classList.remove("hidden");
   armRelock(); syncPairBtn(); renderAccountBalance(); renderWebhook(); renderPreview(); renderMode(); renderStyleBar(); renderFavorites(); renderPositions();
   loadAll();
+  rankMarkets();   // Top 10 scan on unlock/refresh (5-min gate inside, runs parallel, never blocks)
   clearInterval(refreshTimer);
   refreshTimer = setInterval(() => { if (unlocked && !document.hidden) loadAll(); }, 30000);
   clearInterval(priceTimer);
@@ -945,7 +946,7 @@ async function setSignalStyle(id) {
   selectedStyle = id;
   localStorage.setItem(LS.style, id);
   renderStyleBar();
-  rankAt = 0; rankCache = {};   // ranking follows the selected style
+  renderRankings();   // Top 10 stays the 1h Initial scan; only its style note updates
   if (unlocked && lastSignalData && lastSignalData.pair === selectedPair()) {
     const { pair, byTF, label } = lastSignalData;
     const book = await fetchOrderBook(pair, styleNeedsBook(id) ? 25000 : 60000);
@@ -1944,12 +1945,8 @@ $("#pnl-chart").addEventListener("pointerleave", () => $("#pnl-tip").classList.a
 async function pollPrices() {
   if (!unlocked) return;
   try {
-    const [main, xyz] = await Promise.all([
-      fetch("https://api.hyperliquid.xyz/info", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "allMids" }) }).then((r) => r.json()),
-      fetch("https://api.hyperliquid.xyz/info", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "allMids", dex: "xyz" }) }).then((r) => r.json()),
-    ]);
+    const mids = await fetchAllMids();
     if (!unlocked) return;
-    const mids = { ...(main || {}), ...(xyz || {}) };
     const pairs = new Set([selectedPair(), ...favorites(), ...Object.keys(openPositions())]);
     for (const pair of pairs) {
       const feed = feedFor(pair);
@@ -1990,7 +1987,7 @@ function tickClock() {
 /* ---------- v4: sessions/clocks, chart levels, market ranking, analytics ---------- */
 let showLevels = true;
 let monthlyUnit = "pct", advView = "table", breakdownView = "table";
-let rankCache = {}, rankAt = 0, rankingBusy = false, analyticsSig = "";
+let rankCache = {}, analyticsSig = "";   // rankCache mirrors the Top 10 scan (see scanResults)
 /* accountBalance (editable) is the $ base; see top of file. */
 const money = (v) => `${v >= 0 ? "+" : "−"}$${Math.abs(v).toFixed(2)}`;
 const pctFmt = (v, d = 2) => v == null || !isFinite(v) ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(d)}%`;
@@ -2078,38 +2075,127 @@ $("#levels-toggle").addEventListener("click", () => {
   drawChart();
 });
 
-/* ---------- Market ranking: favorites + most tradeable ---------- */
-const RANK_MAJORS = ["XAUUSD", "BTCUSD", "ETHUSD", "SOLUSD", "NVDAUSD", "TSLAUSD", "SP500USD", "XYZ100USD"];
-async function rankMarkets(force = false) {
-  if (!unlocked || rankingBusy) return;
-  if (!force && Date.now() - rankAt < 60000) { renderRankings(); return; }
-  rankingBusy = true; rankAt = Date.now();
-  try {
-    const candidates = [...new Set([...favorites(), ...RANK_MAJORS])].filter((p) => FEEDS[p] && !BLOCKED.has(p)).slice(0, 12);
-    await Promise.all(candidates.map(async (pair) => {
-      try {
-        const byTF = {};
-        for (const tf of ["15m", "1h", "4h"]) byTF[tf] = (await fetchCandles(pair, tf)).candles;
-        const book = styleNeedsBook(selectedStyle) ? await fetchOrderBook(pair, 60000) : null;
-        const sig = computeSignal(pair, byTF, selectedStyle, book);
-        const h1 = byTF["1h"], last = h1[h1.length - 1], prev = h1[Math.max(0, h1.length - 25)];
-        priceMap[pair] = last.c;
-        rankCache[pair] = { pair, verdict: sig.verdict, side: sig.side, strength: sig.strength || 0,
-          price: last.c, changePct: prev.c ? ((last.c - prev.c) / prev.c) * 100 : 0, t: Date.now() };
-      } catch { /* keep previous */ }
-    }));
-  } finally { rankingBusy = false; if (unlocked) renderRankings(); }
+/* ---------- Market ranking: favorites + Top 10 most tradeable ----------
+   On unlock/refresh we scan ALL 48 feed pairs (AUDUSD/USDCAD have no feed)
+   with 1h candles only — an Initial-style proxy: EMA21/89 trend + price vs
+   EMA21, ATR volatility gate, overextension guard, 24h move, relative volume.
+   Honest label: open a pair for the full 15m/1h/4h signal in the selected
+   style. Auto-rescan at most every 5 min; Refresh button rescans anytime.
+   Concurrency-limited so the page never blocks; partial results render live. */
+const SCAN_PAIRS = ALL_PAIRS.filter((p) => FEEDS[p] && !BLOCKED.has(p));   // 48
+const SCAN_CONCURRENCY = 8, SCAN_RESCAN_MS = 5 * 60 * 1000;
+let scanResults = {}, scanAt = 0, scanBusy = false, scanDone = 0, scanFailed = 0;
+
+async function fetchAllMids() {
+  const post = (body) => fetch("https://api.hyperliquid.xyz/info", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  }).then((r) => r.json()).catch(() => null);
+  const [main, xyz] = await Promise.all([post({ type: "allMids" }), post({ type: "allMids", dex: "xyz" })]);
+  return { ...(main || {}), ...(xyz || {}) };
+}
+/* Run fn over items with at most `limit` in flight; one failure never stops the rest. */
+async function mapPool(items, limit, fn) {
+  let next = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      try { await fn(items[i], i); } catch { /* fn handles its own errors; belt-and-braces */ }
+    }
+  });
+  await Promise.all(workers);
+}
+/* Score one pair from its 1h candles (+ live mid price when available). Pure — harness-tested. */
+function scoreScanPair(pair, candles, midPrice) {
+  if (!candles || candles.length < 100) return null;
+  const closes = candles.map((c) => c.c);
+  const e21s = ema(closes, 21), e89s = ema(closes, 89);
+  const i = closes.length - 1;
+  const e21 = e21s[i], e89 = e89s[i];
+  const price = midPrice > 0 ? midPrice : closes[i];
+  if (!(price > 0) || e21 == null || e89 == null) return null;
+  const atrs = atrSeries(candles);
+  const atr = atrs[atrs.length - 1];
+  if (!(atr > 0)) return null;
+  const atrPct = (atr / price) * 100;
+  const hist = atrs.slice(-60).filter((x) => x != null).map((x) => (x / price) * 100);
+  const med = median(hist), volRatio = med ? atrPct / med : 1;
+  const volOk = volRatio >= 0.4 && volRatio <= 1.8;
+  const dir = e21 > e89 && price > e21 ? "up" : e21 < e89 && price < e21 ? "down" : "mixed";
+  const emaDistAtr = Math.abs(e21 - e89) / atr;          // trend separation
+  const extAtr = Math.abs(price - e21) / atr;            // chase distance
+  const prev24 = candles[Math.max(0, i - 24)];
+  const changePct = prev24 && prev24.c ? ((price - prev24.c) / prev24.c) * 100 : 0;
+  const volSum = (a) => a.reduce((s, c) => s + (c.v || 0), 0);
+  const vol24 = volSum(candles.slice(-24)), volPrev = volSum(candles.slice(-48, -24));
+  const relVol = volPrev > 0 ? vol24 / volPrev : 1;
+  /* strength 0–100: trend 50 · vol gate 15 · 24h momentum 15 · rel volume 10 · location 10 */
+  let strength = 0;
+  if (dir !== "mixed") strength += 30 + Math.min(20, emaDistAtr * 12);
+  else if ((e21 > e89) === (price > e21)) strength += 12;   // half-aligned
+  if (volOk) strength += 15 - Math.min(5, Math.abs(volRatio - 1) * 5);
+  const alignedMove = dir === "up" ? changePct : dir === "down" ? -changePct : 0;
+  strength += Math.max(-8, Math.min(15, alignedMove * 3));
+  strength += Math.max(0, Math.min(10, (relVol - 0.7) * 9));
+  strength += extAtr <= 1.5 ? 10 : extAtr <= 2.5 ? 5 : -10;
+  strength = Math.max(0, Math.min(100, Math.round(strength)));
+  let side = null, reason;
+  if (dir === "mixed") reason = "1h EMA mixed";
+  else if (!volOk) reason = `vol ${volRatio > 1.8 ? "too hot" : "too quiet"} ${volRatio.toFixed(1)}×`;
+  else if (extAtr > 2.5) reason = `overextended ${extAtr.toFixed(1)}×ATR`;
+  else {
+    side = dir === "up" ? "LONG" : "SHORT";
+    reason = `1h ${dir}trend · vol normal${relVol >= 1.3 ? " · vol rising" : ""}`;
+  }
+  return { pair, verdict: side ? (side === "LONG" ? "BUY" : "SELL") : "NO TRADE", side,
+    strength, price, changePct, reason, dir, volRatio, relVol, extAtr, t: Date.now() };
 }
 function rankScore(r) {
   if (!r) return -1;
-  return (r.side ? 1000 : 0) + r.strength * 10 + Math.min(50, Math.abs(r.changePct || 0) * 5);
+  return (r.side ? 10000 : 0) + (r.strength || 0) * 10 + Math.min(9, Math.abs(r.changePct || 0) * 2);
+}
+function topTradeable(results, n = 10) {
+  return Object.values(results).filter(Boolean)
+    .sort((a, b) => rankScore(b) - rankScore(a) || a.pair.localeCompare(b.pair)).slice(0, n);
+}
+async function rankMarkets(force = false) {
+  if (!unlocked || scanBusy) return;
+  if (!force && scanAt && Date.now() - scanAt < SCAN_RESCAN_MS) { renderRankings(); return; }
+  scanBusy = true; scanDone = 0; scanFailed = 0;
+  renderRankings();
+  try {
+    const mids = await fetchAllMids().catch(() => ({}));
+    let lastRender = 0;
+    await mapPool(SCAN_PAIRS, SCAN_CONCURRENCY, async (pair) => {
+      try {
+        const { candles } = await fetchCandles(pair, "1h");
+        const feed = FEEDS[pair];
+        const mid = feed && mids[feed.coin] != null ? +mids[feed.coin] : null;
+        const r = scoreScanPair(pair, candles, mid);
+        if (!r) throw new Error("not enough data");
+        scanResults[pair] = r;
+        rankCache[pair] = r;               // favorites read the same scan
+        priceMap[pair] = r.price;
+        if (!favQuotes[pair]) favQuotes[pair] = { price: r.price, changePct: r.changePct };
+      } catch { scanFailed++; /* keep any previous result for this pair */ }
+      scanDone++;
+      const now = Date.now();
+      if (unlocked && (scanDone === SCAN_PAIRS.length || now - lastRender > 300)) {
+        lastRender = now; renderRankings();
+      }
+    });
+    scanAt = Date.now();
+  } finally {
+    scanBusy = false;
+    if (unlocked) { renderRankings(); renderFavorites(); }
+  }
 }
 function rankRow(r, i) {
   const cls = r.verdict === "BUY" ? "buy" : r.verdict === "SELL" ? "sell" : "";
-  return `<button class="rank-row" data-rank-pair="${r.pair}">
+  const sub = r.reason ? `strength ${r.strength}% · ${r.reason}` : `strength ${r.strength || 0}%`;
+  return `<button class="rank-row" data-rank-pair="${r.pair}" title="Open ${r.pair} — full 15m/1h/4h signal">
     <span class="rank-no">${i + 1}</span>
-    <span class="rank-pair">${r.pair}<span class="sub">strength ${r.strength}%</span></span>
-    <span class="rank-price">${fmt(r.price)}<span class="sub ${r.changePct >= 0 ? "pos" : "neg"}">${r.changePct >= 0 ? "+" : ""}${(r.changePct || 0).toFixed(2)}% 24h</span></span>
+    <span class="rank-pair">${r.pair}<span class="sub">${sub}</span></span>
+    <span class="rank-price">${r.price ? fmt(r.price) : "—"}<span class="sub ${r.changePct >= 0 ? "pos" : "neg"}">${r.changePct == null ? "" : `${r.changePct >= 0 ? "+" : ""}${r.changePct.toFixed(2)}% 24h`}</span></span>
     <span class="verdict-chip ${cls}">${r.verdict}</span></button>`;
 }
 function renderRankings() {
@@ -2117,16 +2203,33 @@ function renderRankings() {
   if (!favEl || !topEl) return;
   const favs = favorites().map((p) => rankCache[p] || { pair: p, verdict: "—", strength: 0,
     price: priceMap[p] || (favQuotes[p] && favQuotes[p].price) || null,
-    changePct: favQuotes[p] ? favQuotes[p].changePct : null });
-  favEl.innerHTML = favs.length ? favs.map((r, i) => rankRow({ ...r, price: r.price || 0 }, i)).join("")
+    changePct: favQuotes[p] ? favQuotes[p].changePct : null,
+    reason: FEEDS[p] ? "scanning…" : "no feed — manual send only" });
+  favEl.innerHTML = favs.length ? favs.map((r, i) => rankRow(r, i)).join("")
     : `<div class="empty">Tap ☆ on a pair to add favorites.</div>`;
-  const ranked = Object.values(rankCache).sort((a, b) => rankScore(b) - rankScore(a)).slice(0, 5);
-  topEl.innerHTML = ranked.length ? ranked.map(rankRow).join("") : `<div class="empty">Scanning markets…</div>`;
+  const ranked = topTradeable(scanResults, 10);
+  topEl.innerHTML = ranked.length ? ranked.map(rankRow).join("")
+    : `<div class="empty">${scanBusy ? `Scanning ${scanDone}/${SCAN_PAIRS.length} pairs…` : "No scan yet — tap Refresh."}</div>`;
+  const status = $("#scan-status");
+  if (status) {
+    const scanned = Object.keys(scanResults).length;
+    status.textContent = scanBusy
+      ? `Scanning… ${scanDone}/${SCAN_PAIRS.length} pairs${scanFailed ? ` · ${scanFailed} failed` : ""}`
+      : scanAt
+        ? `Scanned ${new Date(scanAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" })} · ${scanned}/${SCAN_PAIRS.length} pairs${scanFailed ? ` · ${scanFailed} failed` : ""} · auto-rescan 5 min`
+        : "Not scanned yet";
+  }
+  const note = $("#scan-style-note");
+  if (note) note.textContent = selectedStyle !== "initial"
+    ? ` · selected style (${styleLabel(selectedStyle)}) applies when you open a pair` : "";
+  const btn = $("#scan-refresh");
+  if (btn) { btn.disabled = scanBusy; btn.textContent = scanBusy ? "Scanning…" : "↻ Refresh"; }
 }
 document.addEventListener("click", (e) => {
   const row = e.target.closest("[data-rank-pair]");
   if (row) switchPair(row.dataset.rankPair);
 });
+$("#scan-refresh").addEventListener("click", () => rankMarkets(true));
 
 /* ---------- Analytics (local journal outcomes only, est. on editable account) ---------- */
 function sortedOutcomes(outs) { return [...outs].sort((a, b) => a.t - b.t); }

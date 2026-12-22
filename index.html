@@ -7,16 +7,16 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta name="theme-color" content="#0b0e14">
 <title>Infinite Quant Terminal</title>
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797930341">
-<link rel="apple-touch-icon" href="favicon.svg?v=1797930341">
-<link rel="stylesheet" href="styles.css?v=1797930341">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797935000">
+<link rel="apple-touch-icon" href="favicon.svg?v=1797935000">
+<link rel="stylesheet" href="styles.css?v=1797935000">
 </head>
 <body>
 
 <!-- PIN GATE: everything else stays hidden until unlocked -->
 <section id="pin-gate" class="pin-gate">
   <div class="pin-card">
-    <img class="pin-icon" src="favicon.svg?v=1797930341" alt="" width="76" height="76">
+    <img class="pin-icon" src="favicon.svg?v=1797935000" alt="" width="76" height="76">
     <h1 class="gold pin-name">Infinite Quant Terminal</h1>
     <form id="unlock-form" novalidate>
       <div class="pin-field">
@@ -48,7 +48,7 @@
 <main id="app" class="shell hidden">
   <header class="topbar">
     <div class="brand-row">
-      <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797930341" alt="" width="42" height="42"><h1 class="gold title">Infinite Quant Terminal</h1></div>
+      <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797935000" alt="" width="42" height="42"><h1 class="gold title">Infinite Quant Terminal</h1></div>
     </div>
     <div class="controls-row">
     <div class="pair-picker">
@@ -174,12 +174,16 @@
   </section>
   <section class="markets-grid">
     <article class="panel">
-      <div class="panel-head"><h2>★ Most favorite</h2><span class="muted small">live price · selected style</span></div>
+      <div class="panel-head"><h2>★ Most favorite</h2><span class="muted small">live price · 1h Initial scan</span></div>
       <div id="fav-rank" class="panel-scroll rank-list"></div>
     </article>
     <article class="panel">
-      <div class="panel-head"><h2>Most tradeable now</h2><span class="muted small">based on selected Signal Style</span></div>
+      <div class="panel-head"><h2>Top 10 most tradeable now</h2>
+        <button id="scan-refresh" class="ghost small-btn" type="button" title="Rescan all 48 feed pairs">↻ Refresh</button></div>
+      <div class="scan-sub muted small">1h Initial scan of all 48 feed pairs — open a pair for the full 15m/1h/4h signal<span id="scan-style-note"></span></div>
+      <div id="scan-status" class="scan-status muted small" role="status">Scanning markets…</div>
       <div id="tradeable-rank" class="panel-scroll rank-list"><div class="empty">Scanning markets…</div></div>
+      <div class="scan-foot muted small">AUDUSD · USDCAD — no feed, excluded (manual send only)</div>
     </article>
   </section>
   <div id="hit-notices"></div>
@@ -329,6 +333,6 @@
   </div>
 </dialog>
 
-<script src="app.js?v=1797930341" defer></script>
+<script src="app.js?v=1797935000" defer></script>
 </body>
 </html>

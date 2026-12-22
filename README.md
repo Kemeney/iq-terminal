@@ -52,7 +52,8 @@ and a manual Pair -> Short/Long/Close -> Leverage sender.
 Selector above the Entry Signal banner (persisted per device, default Initial),
 plus a mini verdict row showing all styles at once; click a mini chip to switch.
 The selected style drives the banner verdict/reasons/strength/levels, chart
-overlays, Send, AUTO scan and market ranking. Levels stay SL 1R / TP1 2R /
+overlays, Send and AUTO scan. (Top 10 ranking is always the 1h Initial scan;
+the selected style applies when a pair is opened.) Levels stay SL 1R / TP1 2R /
 TP2 4R (R = 1h ATR) for every style. Journal entries record the style.
 
 - Initial: EMA21/89 agreement 15m+1h+4h + ATR volatility gate + overextension guard.
@@ -67,3 +68,12 @@ TP2 4R (R = 1h ATR) for every style. Journal entries record the style.
 - ICT FVG: nearby unfilled fair value gap in trend direction, zone drawn on chart.
 - Confluence: 7 styles vote weighted by strength; needs >=4 agreeing and at
   most 1 strong opposite, else NO TRADE.
+
+## Top 10 most tradeable now
+On unlock/refresh, all 48 feed pairs are scanned (1h candles, concurrency 8,
+plus allMids prices) with an Initial-style proxy score: EMA21/89 trend +
+price vs EMA21, ATR volatility gate, overextension guard, 24h move, relative
+volume. Top 10 by strength (BUY/SELL before NO TRADE) with verdict, strength,
+price, 24h % and short reason; click opens the pair for the full 15m/1h/4h
+signal. Auto-rescan at most every 5 min, Refresh button anytime, progress +
+scanned time/count shown. AUDUSD/USDCAD excluded (no feed, manual send only).
