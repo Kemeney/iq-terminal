@@ -948,3 +948,23 @@ dialog{max-height:calc(100dvh - 2rem);overflow:auto}
 @keyframes feedspin{to{transform:rotate(360deg)}}
 .verdict-loading{animation:pulse 1.1s ease-in-out infinite}
 @media (prefers-reduced-motion:reduce){.spinner{animation-duration:2.4s}.verdict-loading{animation:none}}
+
+/* ---------- v12: header icon group + equal level boxes ----------
+   Header: .lock-btn also had margin-left:auto, so two auto margins split
+   the free space (Share/Info floated center, Lock far right). Only Share
+   takes the auto margin now; Info/Lock sit beside it with the row gap.
+   Levels: the <=1180px span-2/span-3 orphan rules leaked into the mobile
+   3-column grid, making Entry/SL/TP1 2/3 wide and TP2/R full width.
+   All five boxes are now the same width at every size. */
+.controls-row .share-btn{margin-left:auto}
+.controls-row .info-btn,.controls-row .lock-btn{margin-left:0}
+.banner .levels{grid-template-columns:repeat(5,minmax(0,1fr));width:100%}
+.banner .levels>div:nth-child(n){grid-column:auto;min-width:0}
+@media(max-width:1180px){
+  .banner .levels div{font-size:.88rem;padding:.5rem .45rem}
+}
+@media(max-width:680px){
+  .banner .levels{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .banner .levels div{font-size:clamp(.78rem,3.6vw,.92rem);padding:.45rem .5rem}
+  .banner .levels b{font-size:.58rem}
+}
