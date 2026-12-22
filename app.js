@@ -3208,6 +3208,7 @@ const OWNER_EMAIL = "vkimny@gmail.com";
 const FIREBASE_SDK = "12.6.0";
 let authApproved = false, authUser = null, authProfile = null, fb = null;
 let unsubProfile = null, unsubAdmin = null, cloudReady = false;
+let signInBusy = false, authRedirectError = null;
 
 function isOwnerEmail(email) { return String(email || "").toLowerCase() === OWNER_EMAIL; }
 /* Pure gate state machine (harness-tested):
@@ -3364,11 +3365,28 @@ async function initAuth() {
     ]);
     const app = appMod.initializeApp(FIREBASE_CONFIG);
     fb = { auth: authMod.getAuth(app), db: fsMod.getFirestore(app), ...authMod, ...fsMod };
-    await fb.getRedirectResult(fb.auth).catch(() => null);
+    /* Redirect sign-in (not popup): popup relies on a cross-site auth iframe
+       on github.io and fails with auth/internal-error under third-party
+       cookie partitioning. Local persistence keeps the session across the
+       Google redirect round-trip and page reloads. */
+    await fb.setPersistence(fb.auth, fb.browserLocalPersistence).catch(() => {});
+    try {
+      await fb.getRedirectResult(fb.auth);
+    } catch (e) {
+      authRedirectError = e;
+    }
     fb.onAuthStateChanged(fb.auth, async (user) => {
       if (unsubProfile) { unsubProfile(); unsubProfile = null; }
       authUser = user; authProfile = null;
-      if (!user) { leaveApproved("login"); return; }
+      if (!user) {
+        leaveApproved("login");
+        if (authRedirectError) {
+          authMsg("Sign-in failed: " + (authRedirectError.code || "auth/error") +
+            (authRedirectError.message ? " — " + authRedirectError.message : ""), "error");
+          authRedirectError = null;
+        }
+        return;
+      }
       authShow("loading");
       try {
         const ref = await ensureProfile(user);
@@ -3396,16 +3414,28 @@ async function initAuth() {
   }
 }
 $("#google-signin").addEventListener("click", async () => {
+  if (signInBusy) return;               // prevent double click / double redirect
   if (!fb) { initAuth(); return; }
+  signInBusy = true;
+  const btn = $("#google-signin");
+  const original = btn.innerHTML;
+  btn.disabled = true;
+  btn.setAttribute("aria-busy", "true");
+  btn.textContent = "Redirecting to Google\u2026";
   authMsg("");
   try {
-    await fb.signInWithPopup(fb.auth, new fb.GoogleAuthProvider());
+    await fb.setPersistence(fb.auth, fb.browserLocalPersistence).catch(() => {});
+    const provider = new fb.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+    await fb.signInWithRedirect(fb.auth, provider);
+    /* Page navigates to Google; result handled by getRedirectResult on return. */
   } catch (e) {
-    if (e.code === "auth/popup-blocked" || e.code === "auth/operation-not-supported-in-this-environment") {
-      try { await fb.signInWithRedirect(fb.auth, new fb.GoogleAuthProvider()); return; } catch {}
-    }
-    if (e.code !== "auth/popup-closed-by-user" && e.code !== "auth/cancelled-popup-request")
-      authMsg("Sign-in failed: " + (e.code || e.message), "error");
+    signInBusy = false;
+    btn.disabled = false;
+    btn.removeAttribute("aria-busy");
+    btn.innerHTML = original;
+    authMsg("Sign-in failed: " + (e.code || "auth/error") +
+      (e.message ? " \u2014 " + e.message : ""), "error");
   }
 });
 document.querySelectorAll(".auth-signout").forEach((b) =>
