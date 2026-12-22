@@ -5,8 +5,10 @@ and a manual Pair -> Short/Long/Close -> Leverage sender.
 
 - PIN gate first: chart, signal and webhook stay hidden until unlocked;
   5 minutes without activity locks everything again.
-  PIN is set per device, stored only as a salted hash in localStorage;
-  3 wrong attempts = 24-hour cooldown.
+  PIN is set per device (typed twice to confirm on first setup), stored only
+  as a salted hash in localStorage; 3 wrong attempts = 24-hour cooldown.
+  "Forgot PIN? Reset this device" on the PIN gate clears the PIN, saved
+  webhook and cooldown on that browser only, back to first-time setup.
 - Signal: EMA21/89 trend must agree on 15m + 1h + 4h, 1h ATR volatility
   gate must be normal, and price must not be overextended from 1h EMA21,
   else NO TRADE. Levels SL 1R / TP1 2R / TP2 4R, R = 1h ATR(14).

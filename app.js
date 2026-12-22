@@ -52,16 +52,28 @@ async function setPin(pin) {
   localStorage.setItem(LS.fails, "0"); localStorage.removeItem(LS.cooldown);
 }
 function cooldownUntil() { return Number(localStorage.getItem(LS.cooldown) || 0); }
+function pinIsSet() { return Boolean(localStorage.getItem(LS.pinHash)); }
 function renderPinGate() {
-  const cd = cooldownUntil();
-  if (!localStorage.getItem(LS.pinHash)) {
-    $("#pin-copy").textContent = "First time on this device: choose a PIN (4–12 digits). It is stored only as a salted hash in this browser.";
+  const cd = cooldownUntil(), firstTime = !pinIsSet();
+  $("#pin-confirm-wrap").classList.toggle("hidden", !firstTime);
+  $("#pin-reset").classList.toggle("hidden", firstTime);
+  $("#pin-submit").textContent = firstTime ? "Set PIN & unlock" : "Unlock";
+  $("#pin").autocomplete = firstTime ? "new-password" : "current-password";
+  if (firstTime) {
+    $("#pin-title").textContent = "Create your PIN";
+    $("#pin-label").textContent = "New PIN (4–12 digits)";
+    $("#pin-copy").textContent = "First time on this device: the PIN you type now becomes your PIN. Type it carefully, then confirm it below. It is stored only as a salted hash in this browser.";
     msg("#pin-message", "");
-  } else if (cd > Date.now()) {
-    msg("#pin-message", `Cooldown active until ${new Date(cd).toLocaleString()}. Correct PIN cannot bypass it.`, "error");
   } else {
-    const left = 3 - Number(localStorage.getItem(LS.fails) || 0);
-    msg("#pin-message", `${left} attempt(s) remaining before 24-hour cooldown.`);
+    $("#pin-title").textContent = "Welcome back";
+    $("#pin-label").textContent = "PIN";
+    $("#pin-copy").textContent = "Enter your PIN to unlock. The chart, signal and webhook stay hidden until then.";
+    if (cd > Date.now()) {
+      msg("#pin-message", `Cooldown active until ${new Date(cd).toLocaleString()}. The correct PIN cannot bypass it — or use “Forgot PIN? Reset this device” below.`, "error");
+    } else {
+      const left = 3 - Number(localStorage.getItem(LS.fails) || 0);
+      msg("#pin-message", `${left} attempt(s) remaining before 24-hour cooldown.`);
+    }
   }
 }
 function showApp() {
@@ -79,7 +91,7 @@ function lock() {
   chartCandles = []; signal = { verdict: "NO TRADE", pair: "", entry: null, R: null, side: null };
   $("#app").classList.add("hidden");          // hide signal, chart, webhook — everything
   $("#pin-gate").classList.remove("hidden");
-  $("#pin").value = ""; renderPinGate();
+  $("#pin").value = ""; $("#pin-confirm").value = ""; renderPinGate();
   setTimeout(() => $("#pin").focus(), 50);
 }
 function armRelock() {
@@ -95,10 +107,19 @@ for (const ev of ["pointerdown", "keydown", "touchstart", "wheel"]) {
 }
 $("#unlock-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const pin = $("#pin").value.trim(); $("#pin").value = "";
-  if (!/^\d{4,12}$/.test(pin)) { msg("#pin-message", "PIN must be 4–12 digits.", "error"); return; }
+  const pin = $("#pin").value.trim();
+  const confirm = $("#pin-confirm").value.trim();
+  $("#pin").value = ""; $("#pin-confirm").value = "";
+  if (!/^\d{4,12}$/.test(pin)) { msg("#pin-message", "PIN must be 4–12 digits.", "error"); $("#pin").focus(); return; }
+  if (!pinIsSet()) {
+    /* First time: confirm field prevents a typo from becoming the PIN. No attempt is burned. */
+    if (pin !== confirm) {
+      msg("#pin-message", "PINs do not match. Type the same PIN in both fields — nothing was saved.", "error");
+      $("#pin").focus(); return;
+    }
+    await setPin(pin); showApp(); return;
+  }
   if (cooldownUntil() > Date.now()) { renderPinGate(); return; }
-  if (!localStorage.getItem(LS.pinHash)) { await setPin(pin); showApp(); return; }
   const ok = (await hashPin(pin, localStorage.getItem(LS.pinSalt))) === localStorage.getItem(LS.pinHash);
   if (ok) { localStorage.setItem(LS.fails, "0"); showApp(); return; }
   const fails = Number(localStorage.getItem(LS.fails) || 0) + 1;
@@ -107,6 +128,32 @@ $("#unlock-form").addEventListener("submit", async (e) => {
     localStorage.setItem(LS.fails, "0");
   } else localStorage.setItem(LS.fails, String(fails));
   renderPinGate();
+  msg("#pin-message", $("#pin-message").textContent + " Wrong PIN.", "error");
+});
+/* Show/hide PIN eye toggle (controls both PIN fields) */
+$("#pin-toggle").addEventListener("click", () => {
+  const show = $("#pin").type === "password";
+  $("#pin").type = show ? "text" : "password";
+  $("#pin-confirm").type = show ? "text" : "password";
+  const btn = $("#pin-toggle");
+  btn.textContent = show ? "Hide" : "Show";
+  btn.setAttribute("aria-label", show ? "Hide PIN" : "Show PIN");
+  btn.setAttribute("aria-pressed", String(show));
+  $("#pin").focus();
+});
+/* Forgot PIN: reset this device. Safe because the saved webhook is wiped too,
+   so a reset can never be used to send signals — it must be re-pasted after unlock. */
+$("#pin-reset").addEventListener("click", () => $("#reset-dialog").showModal());
+$("#reset-cancel").addEventListener("click", () => $("#reset-dialog").close());
+$("#reset-confirm").addEventListener("click", () => {
+  for (const key of [LS.pinHash, LS.pinSalt, LS.fails, LS.cooldown, LS.webhook]) {
+    localStorage.removeItem(key);
+  }
+  $("#reset-dialog").close();
+  $("#pin").value = ""; $("#pin-confirm").value = "";
+  renderPinGate();   // back to first-time "Create your PIN" state
+  msg("#pin-message", "Device reset. Create a new PIN below — after unlocking, paste your webhook URL again.", "success");
+  $("#pin").focus();
 });
 $("#lock-now").addEventListener("click", lock);
 $("#change-pin-form").addEventListener("submit", async (e) => {
@@ -278,7 +325,7 @@ function drawChart() {
   if (!W || !H) return;
   canvas.width = W * dpr; canvas.height = H * dpr;
   const ctx = canvas.getContext("2d"); ctx.scale(dpr, dpr);
-  ctx.fillStyle = "#0b0b0b"; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "#0b0e14"; ctx.fillRect(0, 0, W, H);
   const data = chartCandles.slice(-120);
   if (data.length < 2) return;
   const axisW = 64, timeH = 20, volH = Math.round(H * 0.14);
@@ -293,18 +340,18 @@ function drawChart() {
   ctx.font = "11px system-ui"; ctx.textBaseline = "middle";
   for (let g = 0; g <= 5; g++) {
     const p = lo + ((hi - lo) * g) / 5, yy = y(p);
-    ctx.strokeStyle = "#1c1c1c"; ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke();
-    ctx.fillStyle = "#9a9a9a"; ctx.fillText(fmt(p), plotW + 6, yy);
+    ctx.strokeStyle = "rgba(139,150,169,.10)"; ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke();
+    ctx.fillStyle = "#8b96a9"; ctx.fillText(fmt(p), plotW + 6, yy);
   }
   /* volume */
   data.forEach((c, i) => {
     const vh = vmax ? (c.v / vmax) * (volH - 6) : 0;
-    ctx.fillStyle = c.c >= c.o ? "rgba(22,199,132,.55)" : "rgba(234,57,67,.55)";
+    ctx.fillStyle = c.c >= c.o ? "rgba(22,199,132,.55)" : "rgba(246,70,93,.55)";
     ctx.fillRect(x(i) - bw / 2, plotH + volH - vh, bw, vh);
   });
   /* candles */
   data.forEach((c, i) => {
-    const up = c.c >= c.o, col = up ? "#16c784" : "#ea3943";
+    const up = c.c >= c.o, col = up ? "#16c784" : "#f6465d";
     ctx.strokeStyle = col; ctx.fillStyle = col;
     ctx.beginPath(); ctx.moveTo(x(i), y(c.h)); ctx.lineTo(x(i), y(c.l)); ctx.stroke();
     const top = y(Math.max(c.o, c.c)), bot = y(Math.min(c.o, c.c));
@@ -313,7 +360,7 @@ function drawChart() {
   /* EMA lines (computed on full series, drawn on visible window) */
   const closes = chartCandles.map((c) => c.c);
   const offset = chartCandles.length - data.length;
-  for (const [period, col] of [[21, "#f5a623"], [89, "#3b82f6"]]) {
+  for (const [period, col] of [[21, "#f0a13c"], [89, "#4c8dff"]]) {
     const e = ema(closes, period);
     ctx.strokeStyle = col; ctx.lineWidth = 1.4; ctx.beginPath();
     let started = false;
@@ -325,13 +372,13 @@ function drawChart() {
   }
   /* last price dashed + label */
   const last = data[data.length - 1], ly = y(last.c);
-  ctx.strokeStyle = last.c >= last.o ? "#16c784" : "#ea3943";
+  ctx.strokeStyle = last.c >= last.o ? "#16c784" : "#f6465d";
   ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(0, ly); ctx.lineTo(plotW, ly); ctx.stroke(); ctx.setLineDash([]);
-  ctx.fillStyle = last.c >= last.o ? "#16c784" : "#ea3943";
+  ctx.fillStyle = last.c >= last.o ? "#16c784" : "#f6465d";
   ctx.fillRect(plotW + 2, ly - 9, axisW - 4, 18);
   ctx.fillStyle = "#000"; ctx.fillText(fmt(last.c), plotW + 6, ly);
   /* time axis */
-  ctx.fillStyle = "#9a9a9a";
+  ctx.fillStyle = "#8b96a9";
   for (let g = 0; g < 5; g++) {
     const i = Math.floor((data.length - 1) * g / 4), d = new Date(data[i].t);
     const label = chartTF === "1d" || chartTF === "1w"
@@ -341,7 +388,7 @@ function drawChart() {
   }
   /* crosshair */
   if (hoverIdx >= 0 && hoverIdx < data.length) {
-    ctx.strokeStyle = "#555"; ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = "rgba(200,210,225,.45)"; ctx.setLineDash([3, 3]);
     ctx.beginPath(); ctx.moveTo(x(hoverIdx), 0); ctx.lineTo(x(hoverIdx), plotH + volH); ctx.stroke(); ctx.setLineDash([]);
   }
   canvas._visible = data;

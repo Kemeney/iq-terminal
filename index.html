@@ -2,8 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0e14">
 <title>IQ Terminal</title>
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -12,23 +13,56 @@
 <!-- PIN GATE: everything else stays hidden until unlocked -->
 <section id="pin-gate" class="pin-gate">
   <div class="pin-card">
-    <p class="eyebrow">Manual signal terminal</p>
-    <h1 class="gold">IQ Terminal</h1>
+    <div class="pin-brand">
+      <span class="logo-mark" aria-hidden="true">IQ</span>
+      <div>
+        <h1 class="gold">IQ Terminal</h1>
+        <p class="eyebrow">Manual signal terminal</p>
+      </div>
+    </div>
+    <h2 id="pin-title">Welcome back</h2>
     <p class="muted" id="pin-copy">Enter your PIN to unlock. The chart, signal and webhook stay hidden until then.</p>
-    <form id="unlock-form">
-      <label for="pin">PIN</label>
-      <input id="pin" type="password" inputmode="numeric" autocomplete="current-password" minlength="4" maxlength="12" required autofocus>
-      <button type="submit" class="primary big">Unlock</button>
+    <form id="unlock-form" novalidate>
+      <label for="pin" id="pin-label">PIN</label>
+      <div class="pin-field">
+        <input id="pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" minlength="4" maxlength="12" placeholder="••••" required autofocus>
+        <button type="button" id="pin-toggle" class="eye" aria-label="Show PIN" aria-pressed="false">Show</button>
+      </div>
+      <div id="pin-confirm-wrap" class="hidden">
+        <label for="pin-confirm">Confirm PIN</label>
+        <div class="pin-field">
+          <input id="pin-confirm" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="new-password" minlength="4" maxlength="12" placeholder="Type it again">
+        </div>
+        <p class="note">Both fields must match — this stops a typo from locking you out.</p>
+      </div>
+      <button type="submit" id="pin-submit" class="primary big">Unlock</button>
     </form>
     <p id="pin-message" class="message" role="status" aria-live="polite"></p>
-    <p class="note">3 wrong attempts = 24-hour cooldown. Auto-locks after 5 minutes without activity.</p>
+    <button type="button" id="pin-reset" class="reset-link hidden">Forgot PIN? Reset this device</button>
+    <p class="note pin-note">3 wrong attempts = 24-hour cooldown. Auto-locks after 5 minutes without activity.<br>
+    Your PIN and webhook live only in this browser — never in the GitHub code.</p>
   </div>
 </section>
+
+<dialog id="reset-dialog" aria-labelledby="reset-title">
+  <h2 id="reset-title">Reset this device?</h2>
+  <p class="muted">This clears, <strong>on this browser only</strong>:</p>
+  <ul class="reset-list">
+    <li>Your PIN (you will create a new one)</li>
+    <li>Your saved webhook URL (you must paste it again after unlocking)</li>
+    <li>Wrong-attempt count and any 24-hour cooldown</li>
+  </ul>
+  <p class="muted">Nothing is changed in IQ or on your other devices. Because the webhook is wiped too, resetting cannot be used to send signals.</p>
+  <div class="dialog-actions">
+    <button id="reset-cancel" class="ghost">Cancel</button>
+    <button id="reset-confirm" class="danger">Reset this device</button>
+  </div>
+</dialog>
 
 <!-- APP: hidden until PIN unlock -->
 <main id="app" class="shell hidden">
   <header class="topbar">
-    <h1 class="gold title">IQ Terminal</h1>
+    <div class="brand"><span class="logo-mark small" aria-hidden="true">IQ</span><h1 class="gold title">IQ Terminal</h1></div>
     <select id="pair" aria-label="Pair">
       <option>XAUUSD</option><option>XAGUSD</option><option>BTCUSD</option>
       <option>ETHUSD</option><option>SOLUSD</option><option>XRPUSD</option>
@@ -42,27 +76,26 @@
       <button data-tf="15m" class="active">15m</button><button data-tf="1h">1h</button>
       <button data-tf="4h">4h</button><button data-tf="1d">1d</button><button data-tf="1w">1w</button>
     </nav>
-    <button id="lock-now" class="ghost">Lock</button>
+    <button id="lock-now" class="ghost lock-btn" title="Lock now">Lock</button>
   </header>
 
   <!-- SIGNAL BANNER AT THE TOP -->
   <section id="signal-banner" class="banner neutral" aria-live="polite">
-    <div class="banner-main">
-      <div>
-        <p class="eyebrow">Mekus signal · 15m / 1h / 4h must agree</p>
-        <div id="verdict" class="verdict">LOADING…</div>
-        <div id="signal-pair" class="muted"></div>
-      </div>
-      <div class="banner-send">
-        <label>Leverage
-          <span class="lev-wrap"><input id="banner-leverage" type="number" min="0.01" max="0.25" step="0.01" value="0.10"> x</span>
-        </label>
-        <button id="banner-send" class="send" disabled>Send to webhook</button>
-      </div>
+    <div class="banner-verdict">
+      <p class="eyebrow">Mekus signal · 15m / 1h / 4h must agree</p>
+      <div id="verdict" class="verdict">LOADING…</div>
+      <div id="signal-pair" class="signal-sub"></div>
     </div>
-    <div id="signal-reasons" class="reasons"></div>
-    <div id="signal-levels" class="levels"></div>
-    <p id="banner-message" class="message" role="status"></p>
+    <div class="banner-detail">
+      <div id="signal-reasons" class="reasons"></div>
+      <div id="signal-levels" class="levels"></div>
+      <p id="banner-message" class="message" role="status"></p>
+    </div>
+    <div class="banner-send">
+      <label for="banner-leverage">Leverage</label>
+      <span class="lev-wrap"><input id="banner-leverage" type="number" min="0.01" max="0.25" step="0.01" value="0.10" inputmode="decimal"> x</span>
+      <button id="banner-send" class="send" disabled>Send to webhook</button>
+    </div>
   </section>
 
   <section class="chart-card">
@@ -70,87 +103,79 @@
       <strong id="ph-pair">XAUUSD</strong>
       <span id="ph-ohlc" class="ohlc">—</span>
       <span id="ph-change"></span>
+      <span class="legend"><span class="ema21">— EMA21</span><span class="ema89">— EMA89</span></span>
       <span id="feed-label" class="feed"></span>
     </div>
     <div class="chart-wrap">
       <canvas id="chart"></canvas>
       <div id="chart-msg" class="chart-msg hidden"></div>
     </div>
-    <div class="legend">
-      <span class="ema21">— EMA21</span><span class="ema89">— EMA89</span>
-      <span class="muted">Refreshes every 30s while unlocked</span>
-    </div>
   </section>
 
-  <section class="grid">
-    <article class="card">
+  <section class="panel-grid">
+    <article class="panel">
       <h2>Manual signal</h2>
       <form id="signal-form">
-        <fieldset><legend><span>1</span> Pair</legend>
-          <p class="muted" id="manual-pair">Uses the pair selected at the top.</p>
-        </fieldset>
-        <fieldset><legend><span>2</span> Short / Long / Close</legend>
-          <div class="segmented">
-            <label class="short"><input type="radio" name="side" value="SHORT"> Short</label>
-            <label class="long"><input type="radio" name="side" value="LONG" checked> Long</label>
-            <label class="close"><input type="radio" name="side" value="CLOSE"> Close</label>
-          </div>
-        </fieldset>
-        <fieldset><legend><span>3</span> Leverage</legend>
-          <div class="leverage-row">
-            <input id="leverage-range" type="range" min="0.01" max="0.25" step="0.01" value="0.10">
-            <span class="lev-wrap"><input id="leverage" type="number" min="0.01" max="0.25" step="0.01" value="0.10"> x</span>
-          </div>
-          <p class="muted small">Max 0.25x. Close sends target leverage 0.</p>
-        </fieldset>
+        <p class="step"><span>1</span> Pair <em id="manual-pair">Uses the pair selected at the top.</em></p>
+        <p class="step"><span>2</span> Short / Long / Close</p>
+        <div class="segmented">
+          <label class="short"><input type="radio" name="side" value="SHORT"> Short</label>
+          <label class="long"><input type="radio" name="side" value="LONG" checked> Long</label>
+          <label class="close"><input type="radio" name="side" value="CLOSE"> Close</label>
+        </div>
+        <p class="step"><span>3</span> Leverage</p>
+        <div class="leverage-row">
+          <input id="leverage-range" type="range" min="0.01" max="0.25" step="0.01" value="0.10" aria-label="Leverage slider">
+          <span class="lev-wrap"><input id="leverage" type="number" min="0.01" max="0.25" step="0.01" value="0.10" inputmode="decimal"> x</span>
+        </div>
+        <p class="muted small">Max 0.25x. Close sends target leverage 0.</p>
         <h3>Payload preview</h3>
         <pre id="preview"></pre>
-        <button id="review-send" type="submit" class="send">Review and send</button>
+        <button id="review-send" type="submit" class="send wide">Review and send</button>
         <p id="send-message" class="message" role="status"></p>
       </form>
     </article>
 
-    <div class="column">
-      <article class="card">
-        <div class="card-head"><h2>Webhook</h2><span id="webhook-badge" class="badge">Not set</span></div>
-        <p class="muted">Paste your IQ webhook URL once. Saved only in this browser on this device — never in the GitHub code.</p>
-        <form id="webhook-form">
-          <label for="webhook-url">Webhook URL</label>
-          <input id="webhook-url" type="url" placeholder="https://…" autocomplete="off" spellcheck="false">
-          <div class="inline">
-            <button type="submit" class="primary">Save webhook</button>
-            <button id="webhook-clear" type="button" class="ghost">Clear</button>
-          </div>
-        </form>
-        <p id="webhook-message" class="message" role="status"></p>
-        <p class="note">HTTP 200 means <strong>accepted, not filled</strong>. Always verify the position in IQ. Webhook signals are input to the armed algo, which decides.</p>
-      </article>
+    <article class="panel">
+      <div class="panel-head"><h2>Webhook</h2><span id="webhook-badge" class="badge">Not set</span></div>
+      <p class="muted">Paste your IQ webhook URL once. Saved only in this browser on this device — never in the GitHub code.</p>
+      <form id="webhook-form">
+        <label for="webhook-url">Webhook URL</label>
+        <input id="webhook-url" type="url" placeholder="https://…" autocomplete="off" spellcheck="false">
+        <div class="inline">
+          <button type="submit" class="primary">Save webhook</button>
+          <button id="webhook-clear" type="button" class="ghost">Clear</button>
+        </div>
+      </form>
+      <p id="webhook-message" class="message" role="status"></p>
+      <p class="note">HTTP 200 means <strong>accepted, not filled</strong>. Always verify the position in IQ. Webhook signals are input to the armed algo, which decides.</p>
+    </article>
 
-      <article class="card">
-        <h2>Before you send</h2>
-        <ul>
-          <li>Signal needs 15m + 1h + 4h EMA21/89 agreement and normal volatility, else NO TRADE.</li>
-          <li>Levels: SL 1R, TP1 2R, TP2 4R, where R = 1h ATR(14).</li>
-          <li>Nothing auto-sends. Every send asks you to confirm first.</li>
-        </ul>
-        <details class="settings">
-          <summary>Change PIN</summary>
-          <form id="change-pin-form">
-            <label for="current-pin">Current PIN</label>
-            <input id="current-pin" type="password" inputmode="numeric" autocomplete="current-password" minlength="4" maxlength="12" required>
-            <label for="new-pin">New PIN (4–12 digits)</label>
-            <input id="new-pin" type="password" inputmode="numeric" autocomplete="new-password" minlength="4" maxlength="12" required>
-            <button type="submit" class="ghost">Change PIN</button>
-          </form>
-          <p id="change-pin-message" class="message" role="status"></p>
-        </details>
-      </article>
-    </div>
+    <article class="panel">
+      <h2>Before you send</h2>
+      <ul class="rules">
+        <li>Signal needs 15m + 1h + 4h EMA21/89 agreement and normal volatility, else NO TRADE.</li>
+        <li>Levels: SL 1R, TP1 2R, TP2 4R, where R = 1h ATR(14).</li>
+        <li>Nothing auto-sends. Every send asks you to confirm first.</li>
+        <li>Chart refreshes every 30s while unlocked; locks after 5 idle minutes.</li>
+      </ul>
+      <details class="settings">
+        <summary>Change PIN</summary>
+        <form id="change-pin-form">
+          <label for="current-pin">Current PIN</label>
+          <input id="current-pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" minlength="4" maxlength="12" required>
+          <label for="new-pin">New PIN (4–12 digits)</label>
+          <input id="new-pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="new-password" minlength="4" maxlength="12" required>
+          <button type="submit" class="ghost">Change PIN</button>
+        </form>
+        <p id="change-pin-message" class="message" role="status"></p>
+      </details>
+    </article>
   </section>
 </main>
 
-<dialog id="confirm-dialog">
-  <h2>Confirm signal</h2>
+<dialog id="confirm-dialog" aria-labelledby="confirm-title">
+  <h2 id="confirm-title">Confirm signal</h2>
   <p class="muted">This will be sent to your IQ webhook.</p>
   <pre id="confirm-preview"></pre>
   <div class="dialog-actions">
