@@ -7,63 +7,47 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta name="theme-color" content="#0b0e14">
 <title>IQ Terminal</title>
-<link rel="stylesheet" href="styles.css?v=1797925318">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="apple-touch-icon" href="favicon.svg">
+<link rel="stylesheet" href="styles.css?v=1797925847">
 </head>
 <body>
 
 <!-- PIN GATE: everything else stays hidden until unlocked -->
 <section id="pin-gate" class="pin-gate">
   <div class="pin-card">
-    <div class="pin-brand">
-      <span class="logo-mark" aria-hidden="true">IQ</span>
-      <div>
-        <h1 class="gold">IQ Terminal</h1>
-        <p class="eyebrow">Manual signal terminal</p>
-      </div>
-    </div>
-    <h2 id="pin-title">Welcome back</h2>
-    <p class="muted" id="pin-copy">Enter your PIN to unlock. The chart, signal and webhook stay hidden until then.</p>
+    <img class="pin-icon" src="favicon.svg" alt="" width="76" height="76">
+    <h1 class="gold pin-name">IQ Terminal</h1>
     <form id="unlock-form" novalidate>
-      <label for="pin" id="pin-label">PIN</label>
       <div class="pin-field">
-        <input id="pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" minlength="4" maxlength="12" placeholder="••••" required autofocus>
+        <input id="pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" minlength="4" maxlength="12" placeholder="PIN" aria-label="PIN" required autofocus>
         <button type="button" id="pin-toggle" class="eye" aria-label="Show PIN" aria-pressed="false">Show</button>
       </div>
       <div id="pin-confirm-wrap" class="hidden">
-        <label for="pin-confirm">Confirm PIN</label>
         <div class="pin-field">
-          <input id="pin-confirm" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="new-password" minlength="4" maxlength="12" placeholder="Type it again">
+          <input id="pin-confirm" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="new-password" minlength="4" maxlength="12" placeholder="Confirm PIN" aria-label="Confirm PIN">
         </div>
-        <p class="note">Both fields must match — this stops a typo from locking you out.</p>
       </div>
       <button type="submit" id="pin-submit" class="primary big">Unlock</button>
     </form>
-    <p id="pin-message" class="message" role="status" aria-live="polite"></p>
-    <button type="button" id="pin-reset" class="reset-link hidden">Forgot PIN? Reset this device</button>
-    <p class="note pin-note">3 wrong attempts = 24-hour cooldown. Auto-locks after 5 minutes without activity.<br>
-    Your PIN and webhook live only in this browser — never in the GitHub code.</p>
+    <p id="pin-message" class="message pin-msg" role="status" aria-live="polite"></p>
+    <button type="button" id="pin-reset" class="reset-link hidden">Forgot PIN? Reset</button>
   </div>
 </section>
 
 <dialog id="reset-dialog" aria-labelledby="reset-title">
   <h2 id="reset-title">Reset this device?</h2>
-  <p class="muted">This clears, <strong>on this browser only</strong>:</p>
-  <ul class="reset-list">
-    <li>Your PIN (you will create a new one)</li>
-    <li>Your saved webhook URL (you must paste it again after unlocking)</li>
-    <li>Wrong-attempt count and any 24-hour cooldown</li>
-  </ul>
-  <p class="muted">Nothing is changed in IQ or on your other devices. Because the webhook is wiped too, resetting cannot be used to send signals.</p>
+  <p class="muted">Clears PIN + saved webhook in this browser only.</p>
   <div class="dialog-actions">
     <button id="reset-cancel" class="ghost">Cancel</button>
-    <button id="reset-confirm" class="danger">Reset this device</button>
+    <button id="reset-confirm" class="danger">Reset</button>
   </div>
 </dialog>
 
 <!-- APP: hidden until PIN unlock -->
 <main id="app" class="shell hidden">
   <header class="topbar">
-    <div class="brand"><span class="logo-mark small" aria-hidden="true">IQ</span><h1 class="gold title">IQ Terminal</h1></div>
+    <div class="brand"><img class="brand-icon" src="favicon.svg" alt="" width="34" height="34"><h1 class="gold title">IQ Terminal</h1></div>
     <select id="pair" aria-label="Pair">
       <option>XAUUSD</option><option>XAGUSD</option><option>BTCUSD</option>
       <option>ETHUSD</option><option>SOLUSD</option><option>XRPUSD</option>
@@ -72,11 +56,12 @@
       <option value="__custom">Custom pair…</option>
     </select>
     <input id="custom-pair" class="hidden" type="text" placeholder="Pair, e.g. NVDAUSD" autocomplete="off" maxlength="14">
-    <nav class="tfs" id="tfs" aria-label="Timeframe">
-      <button data-tf="1m">1m</button><button data-tf="5m">5m</button>
-      <button data-tf="15m" class="active">15m</button><button data-tf="1h">1h</button>
-      <button data-tf="4h">4h</button><button data-tf="1d">1d</button><button data-tf="1w">1w</button>
-    </nav>
+    <button id="fav-toggle" class="ghost fav-toggle" title="Favorite this pair" aria-pressed="false">☆</button>
+    <div class="mode-toggle" role="group" aria-label="Trading mode">
+      <button id="mode-manual" class="active" aria-pressed="true">MANUAL</button>
+      <button id="mode-auto" aria-pressed="false">AUTO</button>
+    </div>
+    <span id="auto-badge" class="auto-badge hidden">● AUTO ON</span>
     <button id="lock-now" class="ghost lock-btn" title="Lock now">Lock</button>
   </header>
 
@@ -100,6 +85,8 @@
   </section>
 
   <section class="chart-card">
+    <div class="fav-row"><span class="fav-label">★</span><div id="fav-chips" class="fav-chips"></div></div>
+    <div class="chart-toolbar">
     <div class="price-head">
       <strong id="ph-pair">XAUUSD</strong>
       <span id="ph-ohlc" class="ohlc">—</span>
@@ -107,10 +94,33 @@
       <span class="legend"><span class="ema21">— EMA21</span><span class="ema89">— EMA89</span></span>
       <span id="feed-label" class="feed"></span>
     </div>
+    <nav class="tfs" id="tfs" aria-label="Timeframe">
+      <button data-tf="1m">1m</button><button data-tf="5m">5m</button>
+      <button data-tf="15m" class="active">15m</button><button data-tf="1h">1h</button>
+      <button data-tf="4h">4h</button><button data-tf="1d">1d</button><button data-tf="1w">1w</button>
+    </nav>
+    </div>
     <div class="chart-wrap">
       <canvas id="chart"></canvas>
       <div id="chart-msg" class="chart-msg hidden"></div>
     </div>
+  </section>
+
+  <section class="panel positions-panel">
+    <div class="panel-head">
+      <h2>Open signals</h2>
+      <span class="pos-actions">
+        <span class="muted small">est. per $10k — verify in IQ</span>
+        <button id="close-all" class="ghost hidden">Close all</button>
+      </span>
+    </div>
+    <div id="positions"></div>
+    <p id="positions-message" class="message" role="status"></p>
+    <div class="panel-head journal-head">
+      <h2>Sent signals</h2>
+      <button id="clear-journal" class="ghost small-btn">Clear</button>
+    </div>
+    <div id="journal"></div>
   </section>
 
   <section class="panel-grid">
@@ -157,7 +167,7 @@
       <ul class="rules">
         <li>Signal needs 15m + 1h + 4h EMA21/89 agreement and normal volatility, else NO TRADE.</li>
         <li>Levels: SL 1R, TP1 2R, TP2 4R, where R = 1h ATR(14).</li>
-        <li>Nothing auto-sends. Every send asks you to confirm first.</li>
+        <li>MANUAL: confirm before every send. AUTO (only while open + unlocked): sends BUY/SELL for selected + favorite pairs, max 3 open, one per pair, no duplicates. Locks back to MANUAL.</li>
         <li>Chart refreshes every 30s while unlocked; locks after 5 idle minutes.</li>
       </ul>
       <details class="settings">
@@ -175,6 +185,20 @@
   </section>
 </main>
 
+<dialog id="auto-dialog" aria-labelledby="auto-title">
+  <h2 id="auto-title">Turn on AUTO?</h2>
+  <ul class="reset-list">
+    <li>Auto-sends BUY/SELL signals to your webhook while this page is open and unlocked — selected pair + favorites.</li>
+    <li>At the banner leverage. Max <strong>3 open</strong> sent positions, one per pair, no duplicate pair+side. NO TRADE does nothing.</li>
+    <li>Stops on lock, 5-min relock, or page close. Back to MANUAL after.</li>
+    <li>HTTP 200 = accepted, not filled. Verify in IQ.</li>
+  </ul>
+  <div class="dialog-actions">
+    <button id="auto-cancel" class="ghost">Cancel</button>
+    <button id="auto-confirm" class="danger">Turn on AUTO</button>
+  </div>
+</dialog>
+
 <dialog id="confirm-dialog" aria-labelledby="confirm-title">
   <h2 id="confirm-title">Confirm signal</h2>
   <p class="muted">This will be sent to your IQ webhook.</p>
@@ -185,6 +209,6 @@
   </div>
 </dialog>
 
-<script src="app.js?v=1797925318" defer></script>
+<script src="app.js?v=1797925847" defer></script>
 </body>
 </html>

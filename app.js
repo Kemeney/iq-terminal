@@ -1,7 +1,7 @@
 "use strict";
 const $ = (s) => document.querySelector(s);
 /* Same localStorage keys as the previous version, so an existing PIN/webhook on a device carries over. */
-const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until" };
+const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites" };
 const BLOCKED = new Set(["GBPUSD", "USDJPY"]); // data-only on IQ, never send
 const TF_MS = { "1m": 60e3, "5m": 300e3, "15m": 900e3, "1h": 3600e3, "4h": 14400e3, "1d": 86400e3, "1w": 604800e3 };
 
@@ -26,7 +26,11 @@ let relockTimer = null, refreshTimer = null, lastActivity = 0;
 let chartTF = "15m";
 let chartCandles = [], hoverIdx = -1;
 let signal = { verdict: "NO TRADE", pair: "", entry: null, R: null, side: null };
-let pendingPayload = null, pendingMsgSel = "#send-message";
+let pendingPayload = null, pendingMsgSel = "#send-message", pendingAction = null;
+let mode = "MANUAL";               // always starts MANUAL; AUTO never persists across lock/reload
+let priceMap = {};                 // pair -> last known live price
+let favQuotes = {};                // pair -> {price, changePct}
+let autoTick = 0;
 
 function msg(sel, text, kind = "") { const e = $(sel); if (e) { e.textContent = text; e.className = `message ${kind}`.trim(); } }
 function webhook() { return localStorage.getItem(LS.webhook) || ""; }
@@ -57,36 +61,29 @@ function renderPinGate() {
   const cd = cooldownUntil(), firstTime = !pinIsSet();
   $("#pin-confirm-wrap").classList.toggle("hidden", !firstTime);
   $("#pin-reset").classList.toggle("hidden", firstTime);
-  $("#pin-submit").textContent = firstTime ? "Set PIN & unlock" : "Unlock";
+  $("#pin-submit").textContent = firstTime ? "Set PIN" : "Unlock";
+  $("#pin").placeholder = firstTime ? "New PIN" : "PIN";
   $("#pin").autocomplete = firstTime ? "new-password" : "current-password";
-  if (firstTime) {
-    $("#pin-title").textContent = "Create your PIN";
-    $("#pin-label").textContent = "New PIN (4–12 digits)";
-    $("#pin-copy").textContent = "First time on this device: the PIN you type now becomes your PIN. Type it carefully, then confirm it below. It is stored only as a salted hash in this browser.";
-    msg("#pin-message", "");
+  if (firstTime) msg("#pin-message", "");
+  else if (cd > Date.now()) {
+    msg("#pin-message", `Locked until ${new Date(cd).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`, "error");
   } else {
-    $("#pin-title").textContent = "Welcome back";
-    $("#pin-label").textContent = "PIN";
-    $("#pin-copy").textContent = "Enter your PIN to unlock. The chart, signal and webhook stay hidden until then.";
-    if (cd > Date.now()) {
-      msg("#pin-message", `Cooldown active until ${new Date(cd).toLocaleString()}. The correct PIN cannot bypass it — or use “Forgot PIN? Reset this device” below.`, "error");
-    } else {
-      const left = 3 - Number(localStorage.getItem(LS.fails) || 0);
-      msg("#pin-message", `${left} attempt(s) remaining before 24-hour cooldown.`);
-    }
+    const fails = Number(localStorage.getItem(LS.fails) || 0);
+    msg("#pin-message", fails > 0 ? `${3 - fails} attempts left` : "", fails > 0 ? "error" : "");
   }
 }
 function showApp() {
   unlocked = true;
   $("#pin-gate").classList.add("hidden");
   $("#app").classList.remove("hidden");
-  armRelock(); renderWebhook(); renderPreview();
+  armRelock(); renderWebhook(); renderPreview(); renderMode(); renderFavorites(); renderPositions();
   loadAll();
   clearInterval(refreshTimer);
   refreshTimer = setInterval(() => { if (unlocked && !document.hidden) loadAll(); }, 30000);
 }
 function lock() {
   unlocked = false;
+  mode = "MANUAL"; renderMode();   // AUTO always stops on lock
   clearInterval(refreshTimer); clearTimeout(relockTimer);
   chartCandles = []; signal = { verdict: "NO TRADE", pair: "", entry: null, R: null, side: null };
   $("#app").classList.add("hidden");          // hide signal, chart, webhook — everything
@@ -110,11 +107,11 @@ $("#unlock-form").addEventListener("submit", async (e) => {
   const pin = $("#pin").value.trim();
   const confirm = $("#pin-confirm").value.trim();
   $("#pin").value = ""; $("#pin-confirm").value = "";
-  if (!/^\d{4,12}$/.test(pin)) { msg("#pin-message", "PIN must be 4–12 digits.", "error"); $("#pin").focus(); return; }
+  if (!/^\d{4,12}$/.test(pin)) { msg("#pin-message", "4–12 digits.", "error"); $("#pin").focus(); return; }
   if (!pinIsSet()) {
     /* First time: confirm field prevents a typo from becoming the PIN. No attempt is burned. */
     if (pin !== confirm) {
-      msg("#pin-message", "PINs do not match. Type the same PIN in both fields — nothing was saved.", "error");
+      msg("#pin-message", "PINs don't match.", "error");
       $("#pin").focus(); return;
     }
     await setPin(pin); showApp(); return;
@@ -128,7 +125,10 @@ $("#unlock-form").addEventListener("submit", async (e) => {
     localStorage.setItem(LS.fails, "0");
   } else localStorage.setItem(LS.fails, String(fails));
   renderPinGate();
-  msg("#pin-message", $("#pin-message").textContent + " Wrong PIN.", "error");
+  if (cooldownUntil() <= Date.now()) {
+    const left = 3 - Number(localStorage.getItem(LS.fails) || 0);
+    msg("#pin-message", `Wrong PIN · ${left} left`, "error");
+  }
 });
 /* Show/hide PIN eye toggle (controls both PIN fields) */
 $("#pin-toggle").addEventListener("click", () => {
@@ -152,7 +152,7 @@ $("#reset-confirm").addEventListener("click", () => {
   $("#reset-dialog").close();
   $("#pin").value = ""; $("#pin-confirm").value = "";
   renderPinGate();   // back to first-time "Create your PIN" state
-  msg("#pin-message", "Device reset. Create a new PIN below — after unlocking, paste your webhook URL again.", "success");
+  msg("#pin-message", "Reset. Set a new PIN.", "success");
   $("#pin").focus();
 });
 $("#lock-now").addEventListener("click", lock);
@@ -444,8 +444,16 @@ async function loadAll() {
     $("#chart-msg").classList.add("hidden");
     $("#feed-label").textContent = `Feed: ${label} · ${chartTF}`;
     priceHeader(chartCandles[chartCandles.length - 1], pair);
+    priceMap[pair] = chartCandles[chartCandles.length - 1].c;
     drawChart();
-    renderSignal(computeSignal(pair, byTF), label);
+    const sig = computeSignal(pair, byTF);
+    renderSignal(sig, label);
+    renderFavorites(); renderPositions();
+    refreshQuotes();
+    if (mode === "AUTO") {
+      await maybeAutoSend(sig);
+      if (++autoTick % 2 === 0) autoScanFavorites();  // favorites scan ~every 60s
+    }
   } catch (err) {
     if (seq !== loadSeq || !unlocked) return;
     chartCandles = []; drawChart();
@@ -456,6 +464,7 @@ async function loadAll() {
     renderSignal({ verdict: "NO TRADE", side: null, pair, entry: null, R: null,
       reasons: [{ text: "No live feed for this pair — no signal can be computed", cls: "down" }],
       why: "Feed unavailable — manual send only." }, "unavailable");
+    renderFavorites(); renderPositions(); refreshQuotes();
   }
 }
 $("#pair").addEventListener("change", () => {
@@ -475,7 +484,210 @@ $("#tfs").addEventListener("click", (e) => {
   loadAll();
 });
 
-/* ---------- Sending (manual + banner, confirm first, never auto) ---------- */
+/* ---------- Favorites ---------- */
+function favorites() {
+  try {
+    const f = JSON.parse(localStorage.getItem(LS.favorites) || "null");
+    if (Array.isArray(f)) return f;
+  } catch {}
+  return ["XAUUSD", "BTCUSD", "ETHUSD", "SOLUSD"];
+}
+function saveFavorites(f) { localStorage.setItem(LS.favorites, JSON.stringify(f)); }
+function renderFavorites() {
+  const pair = selectedPair();
+  const star = $("#fav-toggle");
+  const on = favorites().includes(pair);
+  star.textContent = on ? "★" : "☆";
+  star.classList.toggle("on", on);
+  star.setAttribute("aria-pressed", String(on));
+  $("#fav-chips").innerHTML = favorites().map((f) => {
+    const q = favQuotes[f];
+    const price = q ? fmt(q.price) : "—";
+    const ch = q && q.changePct != null
+      ? `<span class="fc ${q.changePct >= 0 ? "pos" : "neg"}">${q.changePct >= 0 ? "+" : ""}${q.changePct.toFixed(2)}%</span>` : "";
+    return `<button class="fav-chip ${f === pair ? "active" : ""}" data-pair="${f}">${f}<span class="fp">${price}</span>${ch}</button>`;
+  }).join("") || `<span class="muted small">Tap ☆ to add favorites</span>`;
+}
+$("#fav-toggle").addEventListener("click", () => {
+  const pair = selectedPair(); if (!pair) return;
+  let f = favorites();
+  f = f.includes(pair) ? f.filter((x) => x !== pair) : [...f, pair];
+  saveFavorites(f); renderFavorites(); refreshQuotes();
+});
+$("#fav-chips").addEventListener("click", (e) => {
+  const chip = e.target.closest("[data-pair]"); if (!chip) return;
+  switchPair(chip.dataset.pair);
+});
+function switchPair(pair) {
+  const sel = $("#pair");
+  if ([...sel.options].some((o) => o.value === pair)) {
+    sel.value = pair; $("#custom-pair").classList.add("hidden");
+  } else {
+    sel.value = "__custom"; $("#custom-pair").value = pair;
+    $("#custom-pair").classList.remove("hidden");
+  }
+  renderFavorites(); loadAll();
+}
+async function quoteFor(pair) {
+  const { candles } = await fetchCandles(pair, "1h");
+  const last = candles[candles.length - 1];
+  const prev = candles[Math.max(0, candles.length - 25)];
+  priceMap[pair] = last.c;
+  return { price: last.c, changePct: prev && prev.c ? ((last.c - prev.c) / prev.c) * 100 : null };
+}
+async function refreshQuotes() {
+  if (!unlocked) return;
+  const pairs = [...new Set([...favorites(), ...Object.keys(openPositions())])];
+  await Promise.all(pairs.map(async (pair) => {
+    if (BLOCKED.has(pair)) return;
+    try { favQuotes[pair] = await quoteFor(pair); } catch { /* keep last quote */ }
+  }));
+  if (!unlocked) return;
+  renderFavorites(); renderPositions();
+}
+
+/* ---------- Journal + open sent positions + PnL ---------- */
+function journal() {
+  try { const j = JSON.parse(localStorage.getItem(LS.journal) || "[]"); return Array.isArray(j) ? j : []; }
+  catch { return []; }
+}
+function recordJournal(entry) {
+  const j = journal(); j.push(entry);
+  localStorage.setItem(LS.journal, JSON.stringify(j.slice(-200)));
+}
+/* Open positions derived from successful (HTTP ok) journal sends only.
+   LONG/SHORT opens (flip replaces), CLOSE closes that pair. */
+function derivePositions(entries) {
+  const open = {};
+  for (const e of entries) {
+    if (!(e.status >= 200 && e.status < 300)) continue;
+    if (e.side === "CLOSE") delete open[e.pair];
+    else if (e.side === "LONG" || e.side === "SHORT") open[e.pair] = e;
+  }
+  return open;
+}
+function openPositions() { return derivePositions(journal()); }
+/* PnL: % of base = direction * price move % * leverage. $ shown per $10,000 base. */
+function pnl(entry, live) {
+  if (!entry || !entry.entry || !live) return null;
+  const dir = entry.side === "LONG" ? 1 : -1;
+  const pct = dir * ((live - entry.entry) / entry.entry) * entry.leverage * 100;
+  return { pct, usd: (pct / 100) * 10000 };
+}
+function renderPositions() {
+  const open = openPositions();
+  const pairs = Object.keys(open);
+  $("#close-all").classList.toggle("hidden", pairs.length <= 1);
+  if (!pairs.length) {
+    $("#positions").innerHTML = `<div class="empty">No open signals.</div>`;
+  } else {
+    $("#positions").innerHTML = pairs.map((pair) => {
+      const e = open[pair], live = priceMap[pair];
+      const p = pnl(e, live);
+      const pnlHtml = p
+        ? `<span class="${p.pct >= 0 ? "pos" : "neg"}">${p.pct >= 0 ? "+" : ""}${p.pct.toFixed(2)}%<span class="sub">${p.usd >= 0 ? "+" : "−"}$${Math.abs(p.usd).toFixed(2)} / $10k</span></span>`
+        : `<span class="muted">—</span>`;
+      return `<div class="pos-row">
+        <span class="pair">${pair}<span class="sub">${e.mode} · ${new Date(e.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span></span>
+        <span><span class="side-badge ${e.side.toLowerCase()}">${e.side}</span></span>
+        <span class="hide-m">${Number(e.leverage).toFixed(2)}x</span>
+        <span class="hide-m">${e.entry ? fmt(e.entry) : "—"}<span class="sub">entry ref</span></span>
+        <span>${live ? fmt(live) : "—"}<span class="sub">live</span></span>
+        <span class="pnl">${pnlHtml}</span>
+        <button class="close-btn" data-close="${pair}">Close</button>
+      </div>`;
+    }).join("");
+  }
+  const j = [...journal()].reverse().slice(0, 30);
+  $("#journal").innerHTML = j.length ? j.map((e) => `<div class="j-row">
+      <span class="pair">${e.pair}<span class="sub">${new Date(e.t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span></span>
+      <span><span class="side-badge ${String(e.side).toLowerCase()}">${e.side}</span></span>
+      <span class="hide-m">${e.side === "CLOSE" ? "0" : Number(e.leverage).toFixed(2)}x</span>
+      <span class="hide-m">${e.entry ? fmt(e.entry) : "—"}</span>
+      <span>${e.mode}</span>
+      <span class="${e.status >= 200 && e.status < 300 ? "pos" : "neg"}">${e.status || "error"}</span>
+    </div>`).join("")
+    : `<div class="empty">Nothing sent yet.</div>`;
+}
+$("#positions").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-close]"); if (!btn) return;
+  const pair = btn.dataset.close;
+  askConfirmAction(`Close ${pair}?`, { pair, side: "CLOSE", leverage: 0, target_leverage: 0 },
+    async () => { await sendPayload({ pair, side: "CLOSE", leverage: 0, target_leverage: 0 },
+      { mode: "MANUAL", msgSel: "#positions-message", entry: priceMap[pair] || null }); });
+});
+$("#close-all").addEventListener("click", () => {
+  const pairs = Object.keys(openPositions());
+  if (pairs.length <= 1) return;
+  askConfirmAction(`Close all ${pairs.length} signals?`, null, async () => {
+    for (const pair of pairs) {
+      await sendPayload({ pair, side: "CLOSE", leverage: 0, target_leverage: 0 },
+        { mode: "MANUAL", msgSel: "#positions-message", entry: priceMap[pair] || null });
+    }
+  });
+});
+$("#clear-journal").addEventListener("click", () => {
+  localStorage.removeItem(LS.journal);
+  renderPositions();
+  msg("#positions-message", "Journal cleared here. IQ positions are not affected.");
+});
+
+/* ---------- Manual / Auto mode ---------- */
+function renderMode() {
+  $("#mode-manual").classList.toggle("active", mode === "MANUAL");
+  $("#mode-auto").classList.toggle("active", mode === "AUTO");
+  $("#mode-manual").setAttribute("aria-pressed", String(mode === "MANUAL"));
+  $("#mode-auto").setAttribute("aria-pressed", String(mode === "AUTO"));
+  $("#auto-badge").classList.toggle("hidden", mode !== "AUTO");
+}
+$("#mode-manual").addEventListener("click", () => { mode = "MANUAL"; renderMode(); });
+$("#mode-auto").addEventListener("click", () => {
+  if (mode === "AUTO") return;
+  if (!webhook()) { msg("#banner-message", "Save your webhook URL first, then turn on AUTO.", "error"); return; }
+  $("#auto-dialog").showModal();
+});
+$("#auto-cancel").addEventListener("click", () => $("#auto-dialog").close());
+$("#auto-confirm").addEventListener("click", () => {
+  $("#auto-dialog").close();
+  mode = "AUTO"; renderMode();
+  msg("#banner-message", "AUTO on — scanning selected + favorite pairs.", "success");
+  loadAll();
+});
+/* Pure AUTO gate: BUY/SELL side, no open position on that pair, under max 3 open.
+   Dedupe is structural: once sent, the pair is open, so it cannot resend
+   until that position is closed. */
+function autoDecision(open, pair, side) {
+  if (!side || BLOCKED.has(pair)) return false;
+  if (open[pair]) return false;
+  if (Object.keys(open).length >= 3) return false;
+  return true;
+}
+async function maybeAutoSend(sig) {
+  if (mode !== "AUTO" || !unlocked || !webhook()) return;
+  if (!autoDecision(openPositions(), sig.pair, sig.side)) return;
+  const leverage = Math.round(Number($("#banner-leverage").value) * 100) / 100;
+  if (!(leverage > 0 && leverage <= 0.25)) return;
+  await sendPayload(
+    { pair: sig.pair, side: sig.side, leverage, target_leverage: sig.side === "LONG" ? leverage : -leverage },
+    { mode: "AUTO", msgSel: "#banner-message", entry: sig.entry });
+}
+async function autoScanFavorites() {
+  if (mode !== "AUTO" || !unlocked) return;
+  const sel = selectedPair();
+  for (const pair of favorites()) {
+    if (mode !== "AUTO" || !unlocked) return;
+    if (pair === sel || BLOCKED.has(pair)) continue;
+    if (!autoDecision(openPositions(), pair, "LONG")) continue; // full or already open: skip fetch
+    try {
+      const byTF = {};
+      for (const tf of ["15m", "1h", "4h"]) byTF[tf] = (await fetchCandles(pair, tf)).candles;
+      priceMap[pair] = byTF["1h"][byTF["1h"].length - 1].c;
+      await maybeAutoSend(computeSignal(pair, byTF));
+    } catch { /* feed unavailable: skip pair */ }
+  }
+}
+
+/* ---------- Sending ---------- */
 function manualPayload() {
   const pair = selectedPair();
   const side = document.querySelector('input[name="side"]:checked').value;
@@ -494,14 +706,44 @@ function validatePayload(p, msgSel) {
   if (p.side !== "CLOSE" && !(p.leverage > 0 && p.leverage <= 0.25)) {
     msg(msgSel, "Leverage must be above 0 and at most 0.25x.", "error"); return false;
   }
-  if (!webhook()) { msg(msgSel, "Save your webhook URL first (Webhook card below).", "error"); return false; }
+  if (!webhook()) { msg(msgSel, "Save your webhook URL first (below).", "error"); return false; }
   return true;
 }
 function askConfirm(p, msgSel) {
   if (!validatePayload(p, msgSel)) return;
-  pendingPayload = p; pendingMsgSel = msgSel;
+  pendingPayload = p; pendingMsgSel = msgSel; pendingAction = null;
+  $("#confirm-title").textContent = "Confirm signal";
   $("#confirm-preview").textContent = JSON.stringify(p, null, 2);
   $("#confirm-dialog").showModal();
+}
+function askConfirmAction(title, payload, action) {
+  if (!webhook()) { msg("#positions-message", "Save your webhook URL first.", "error"); return; }
+  pendingPayload = null; pendingAction = action;
+  $("#confirm-title").textContent = title;
+  $("#confirm-preview").textContent = payload ? JSON.stringify(payload, null, 2) : "Sends CLOSE for each open pair, one by one.";
+  $("#confirm-dialog").showModal();
+}
+/* Single send path for manual, banner, AUTO and closes. Records every send
+   in the journal with its HTTP status; positions derive from ok sends. */
+async function sendPayload(p, { mode: sendMode = "MANUAL", msgSel = "#send-message", entry = null } = {}) {
+  if (!validatePayload(p, msgSel)) return { ok: false, status: 0 };
+  msg(msgSel, `${sendMode === "AUTO" ? "AUTO sending" : "Sending"} ${p.pair} ${p.side}…`);
+  let status = 0, ok = false;
+  try {
+    const res = await fetch(webhook(), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p),
+    });
+    status = res.status; ok = res.ok;
+    if (ok) msg(msgSel, `${sendMode} ${p.pair} ${p.side} accepted (HTTP ${status}) — not filled. Verify in IQ.`, "success");
+    else msg(msgSel, `Webhook replied HTTP ${status} for ${p.pair} ${p.side}. Verify in IQ before retrying.`, "error");
+  } catch {
+    msg(msgSel, `Send failed/blocked for ${p.pair} ${p.side} (CORS/network). Verify in IQ — do not double-send blindly.`, "error");
+  }
+  recordJournal({ t: Date.now(), pair: p.pair, side: p.side, leverage: p.leverage,
+    entry: entry ?? priceMap[p.pair] ?? null, mode: sendMode, status });
+  renderPositions();
+  armRelock();
+  return { ok, status };
 }
 $("#signal-form").addEventListener("submit", (e) => { e.preventDefault(); askConfirm(manualPayload(), "#send-message"); });
 $("#banner-send").addEventListener("click", () => {
@@ -510,22 +752,14 @@ $("#banner-send").addEventListener("click", () => {
   askConfirm({ pair: signal.pair, side: signal.side, leverage,
     target_leverage: signal.side === "LONG" ? leverage : -leverage }, "#banner-message");
 });
-$("#cancel-send").addEventListener("click", () => $("#confirm-dialog").close());
+$("#cancel-send").addEventListener("click", () => { pendingPayload = null; pendingAction = null; $("#confirm-dialog").close(); });
 $("#confirm-send").addEventListener("click", async () => {
   $("#confirm-dialog").close();
+  if (pendingAction) { const a = pendingAction; pendingAction = null; await a(); return; }
   if (!pendingPayload) return;
   const p = pendingPayload; pendingPayload = null;
-  msg(pendingMsgSel, "Sending…");
-  try {
-    const res = await fetch(webhook(), {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p),
-    });
-    if (res.ok) msg(pendingMsgSel, `Accepted (HTTP ${res.status}) — not filled. Verify the position in IQ.`, "success");
-    else msg(pendingMsgSel, `Webhook replied HTTP ${res.status}. Verify in IQ before retrying.`, "error");
-  } catch {
-    msg(pendingMsgSel, "Send failed or was blocked by the browser (CORS/network). Verify in IQ before retrying — do not double-send blindly.", "error");
-  }
-  armRelock();
+  await sendPayload(p, { mode: "MANUAL", msgSel: pendingMsgSel,
+    entry: p.pair === signal.pair && signal.entry ? signal.entry : (priceMap[p.pair] || null) });
 });
 document.querySelectorAll('input[name="side"]').forEach((r) => r.addEventListener("change", renderPreview));
 $("#leverage-range").addEventListener("input", (e) => { $("#leverage").value = e.target.value; $("#banner-leverage").value = e.target.value; renderPreview(); });

@@ -97,7 +97,7 @@ dialog h2{margin-bottom:.5rem}
 .dialog-actions button{min-width:7rem}
 
 /* ---------- App shell / toolbar ---------- */
-.shell{max-width:1440px;margin:0 auto;padding:.65rem .8rem 1rem;display:flex;flex-direction:column;gap:.65rem}
+.shell{max-width:1280px;margin:0 auto;padding:.65rem 1rem 1.2rem;display:flex;flex-direction:column;gap:.65rem}
 .topbar{
   display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;
   background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius);padding:.45rem .65rem;
@@ -142,7 +142,7 @@ dialog h2{margin-bottom:.5rem}
 .legend{display:inline-flex;gap:.8rem;font-size:.78rem}
 .ema21{color:var(--orange)} .ema89{color:var(--blue)}
 .feed{margin-left:auto;color:var(--faint);font-size:.76rem}
-.chart-wrap{position:relative;height:calc(100dvh - 330px);min-height:380px;margin-top:.45rem}
+.chart-wrap{position:relative;height:520px;margin-top:.45rem}
 #chart{width:100%;height:100%;display:block;touch-action:pan-y;border-radius:6px}
 .chart-msg{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);text-align:center;padding:1rem}
 
@@ -190,4 +190,56 @@ dialog h2{margin-bottom:.5rem}
   .panel-grid{grid-template-columns:1fr}
   .pin-card{padding:1.4rem 1.15rem 1.15rem}
   .dialog-actions button{flex:1}
+}
+
+/* ---------- v2: minimal PIN, icon, mode, favorites, positions ---------- */
+.pin-card{text-align:center;width:min(21rem,100%);padding:2rem 1.5rem 1.3rem}
+.pin-icon{border-radius:18px;box-shadow:0 14px 36px rgba(0,0,0,.55),0 0 0 1px rgba(216,180,90,.25)}
+.pin-name{font-size:1.5rem;margin:.8rem 0 1.3rem;letter-spacing:.01em}
+.pin-card .pin-field{margin-bottom:.6rem}
+.pin-msg{min-height:1.2em;font-size:.84rem}
+.brand-icon{border-radius:8px;flex:none}
+.mode-toggle{display:flex;gap:.15rem;background:#0a0e15;border:1px solid var(--line2);border-radius:10px;padding:.18rem}
+.mode-toggle button{min-height:38px;padding:.32rem .85rem;color:var(--muted);background:transparent;border:1px solid transparent;border-radius:7px;font-weight:800;font-size:.82rem;letter-spacing:.06em}
+.mode-toggle button.active{background:#232d40;color:#fff;border-color:var(--line2)}
+#mode-auto.active{background:rgba(246,70,93,.18);color:#ff8296;border-color:rgba(246,70,93,.55)}
+.auto-badge{color:#ff8296;font-weight:800;font-size:.78rem;letter-spacing:.08em;animation:pulse 1.4s ease-in-out infinite;white-space:nowrap}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.fav-toggle{font-size:1.25rem;min-height:40px;padding:.2rem .55rem;color:var(--muted)}
+.fav-toggle.on{color:var(--gold)}
+.fav-row{display:flex;align-items:center;gap:.5rem;padding:.1rem .15rem .55rem;overflow-x:auto;scrollbar-width:none}
+.fav-row::-webkit-scrollbar{display:none}
+.fav-label{color:var(--gold);flex:none}
+.fav-chips{display:flex;gap:.45rem;flex-wrap:nowrap}
+.fav-chip{display:flex;align-items:center;gap:.5rem;min-height:40px;padding:.35rem .7rem;border-radius:999px;background:#0a0e15;border:1px solid var(--line2);white-space:nowrap;font-weight:700;font-size:.86rem}
+.fav-chip.active{border-color:var(--gold);color:var(--gold)}
+.fav-chip .fp{color:var(--muted);font-weight:600}
+.fav-chip .fc{font-size:.78rem}
+.chart-toolbar{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap}
+.chart-toolbar .price-head{flex:1;min-width:16rem}
+.positions-panel{padding:1rem 1.05rem}
+.pos-actions{display:inline-flex;align-items:center;gap:.7rem}
+.small-btn{min-height:36px;padding:.3rem .7rem;font-size:.84rem}
+.journal-head{margin-top:1.1rem}
+.pos-row,.j-row{display:grid;grid-template-columns:1.2fr .8fr .7fr 1fr 1fr 1.3fr auto;gap:.6rem;align-items:center;
+  padding:.55rem .2rem;border-top:1px solid var(--line);font-size:.92rem}
+.pos-row .pair,.j-row .pair{font-weight:800}
+.side-badge{font-weight:800;font-size:.78rem;letter-spacing:.05em;padding:.16rem .55rem;border-radius:999px;border:1px solid}
+.side-badge.long{color:var(--green);border-color:rgba(22,199,132,.5);background:rgba(22,199,132,.08)}
+.side-badge.short{color:var(--red);border-color:rgba(246,70,93,.5);background:rgba(246,70,93,.08)}
+.side-badge.close{color:var(--gold);border-color:rgba(216,180,90,.5);background:rgba(216,180,90,.08)}
+.pos-row .pnl{font-weight:800}
+.pos-row .sub,.j-row .sub{color:var(--faint);font-size:.78rem;display:block}
+.close-btn{min-height:40px;padding:.35rem .85rem;font-weight:700;color:#ff8296;border-color:rgba(246,70,93,.45);background:rgba(246,70,93,.07)}
+.empty{color:var(--muted);padding:.7rem .2rem;border-top:1px solid var(--line)}
+.j-row{grid-template-columns:1.1fr .8fr .7fr 1fr .8fr .9fr;font-size:.88rem;color:var(--muted)}
+.j-row .pair{color:var(--text)}
+@media(max-width:680px){
+  .shell{padding:.5rem .6rem 1rem}
+  .chart-wrap{height:55dvh;min-height:340px}
+  .pos-row{grid-template-columns:1fr auto auto;grid-auto-rows:auto}
+  .pos-row .hide-m{display:none}
+  .j-row{grid-template-columns:1fr auto auto}
+  .j-row .hide-m{display:none}
+  .mode-toggle button{padding:.32rem .6rem}
 }

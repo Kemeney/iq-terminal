@@ -19,5 +19,13 @@ and a manual Pair -> Short/Long/Close -> Leverage sender.
 - Payload: {pair, side, leverage, target_leverage}. No source field.
   Leverage >0 to 0.25x, default 0.10x. GBPUSD/USDJPY blocked (data-only).
 - Webhook URL is pasted once and stored only in the browser (localStorage),
-  never in this repo. Nothing auto-sends; every send confirms first.
+  never in this repo.
+- MANUAL (default): confirm before every send. AUTO: opt-in per session,
+  auto-sends BUY/SELL for the selected + favorite pairs while the page is
+  open and unlocked, max 3 open sent positions, one per pair, no duplicates;
+  stops and returns to MANUAL on lock/reload/close.
+- Favorite pairs row (star to add/remove, saved per device) with live price.
+- Below the chart: open sent signals with live unrealized PnL (est. per
+  $10,000 base: direction x price move % x leverage; fees/fills differ,
+  verify in IQ), Close / Close all, and a sent-signals journal. All local.
 - HTTP 200 = accepted, not filled. Verify in IQ.
