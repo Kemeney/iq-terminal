@@ -688,14 +688,15 @@ html,body{overflow-x:clip;max-width:100%}
 }
 
 /* info tip beside Lock */
-.info-btn{
+.info-btn,.share-btn{
   margin-left:auto;width:44px;height:44px;min-height:44px;padding:0;flex:none;
   display:grid;place-items:center;border-radius:11px;color:var(--muted);
 }
-.info-btn:hover{color:var(--gold);border-color:rgba(216,180,90,.55);background:rgba(216,180,90,.08)}
-.info-btn:active{transform:scale(.96)}
-/* lock no longer needs the auto margin when info sits before it */
-.info-btn + .lock-btn{margin-left:0}
+.info-btn:hover,.share-btn:hover{color:var(--gold);border-color:rgba(216,180,90,.55);background:rgba(216,180,90,.08)}
+.info-btn:active,.share-btn:active{transform:scale(.96)}
+/* share takes the auto margin; info/lock sit beside it */
+.controls-row .share-btn{margin-left:auto}
+.controls-row .info-btn{margin-left:0}
 .info-popover{
   position:fixed;top:4.2rem;right:.7rem;z-index:60;width:min(21rem,calc(100vw - 1.4rem));
   background:var(--panel2);border:1px solid var(--line2);border-radius:14px;
@@ -706,7 +707,7 @@ html,body{overflow-x:clip;max-width:100%}
 .info-close{min-width:36px;min-height:36px;padding:.15rem .45rem;border-radius:9px}
 .info-list{margin:.55rem 0 0;padding-left:1.15rem;color:var(--muted);font-size:.82rem;line-height:1.55;display:grid;gap:.4rem}
 @media(max-width:680px){
-  .info-btn{width:42px;height:42px;min-height:42px}
+  .info-btn,.share-btn{width:42px;height:42px;min-height:42px}
   .info-popover{top:3.9rem;right:.5rem}
   .info-list{font-size:.8rem}
 }
@@ -744,7 +745,6 @@ html,body{overflow-x:clip;max-width:100%}
 .controls-row{
   display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;min-width:0;
 }
-.controls-row .info-btn{margin-left:auto}
 .pin-name{font-size:clamp(1.25rem,6vw,1.55rem);line-height:1.15}
 @media(max-width:680px){
   .topbar{gap:.45rem;padding:.6rem .6rem .55rem}
@@ -874,7 +874,7 @@ dialog{max-height:calc(100dvh - 2rem);overflow:auto}
   .rg-tabs button{padding:.2rem .45rem}
   .shell{padding-left:max(.6rem,env(safe-area-inset-left,0px));padding-right:max(.6rem,env(safe-area-inset-right,0px))}
 }
-@media(max-width:400px){.info-btn,.lock-btn{width:40px;height:40px;min-height:40px}}
+@media(max-width:400px){.info-btn,.share-btn,.lock-btn{width:40px;height:40px;min-height:40px}}
 @media(pointer:coarse){
   .tfs button,.graph-toggle button,.small-btn,.style-chip,.mini-chip,
   .fav-chip,.pair-item,.collapse-chev,.lev-chip{min-height:44px}

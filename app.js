@@ -293,6 +293,33 @@ $("#reset-confirm").addEventListener("click", () => {
   $("#pin").focus();
 });
 $("#lock-now").addEventListener("click", lock);
+/* Share: only the public terminal link — never PIN, webhook, or journal data. */
+const SHARE_PAYLOAD = Object.freeze({
+  title: "Infinite Quant Terminal",
+  text: "Infinite Quant Terminal — set your own PIN and webhook",
+  url: "https://xaugorithm.github.io/iq-terminal/",
+});
+async function copyShareLink() {
+  try {
+    await navigator.clipboard.writeText(SHARE_PAYLOAD.url);
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = SHARE_PAYLOAD.url;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); } finally { ta.remove(); }
+  }
+  toast("Link copied");
+}
+$("#share-btn")?.addEventListener("click", async () => {
+  if (navigator.share) {
+    try { await navigator.share({ ...SHARE_PAYLOAD }); return; }
+    catch (e) { if (e && e.name === "AbortError") return; /* fall through to copy */ }
+  }
+  try { await copyShareLink(); }
+  catch { toast(SHARE_PAYLOAD.url); }
+});
 $("#change-pin-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const cur = $("#current-pin").value.trim(), next = $("#new-pin").value.trim();
