@@ -1,7 +1,7 @@
 "use strict";
 const $ = (s) => document.querySelector(s);
 /* Same localStorage keys as the previous version, so an existing PIN/webhook on a device carries over. */
-const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style", accountBalance: "sc_account_balance" };
+const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style", accountBalance: "sc_account_balance", sections: "sc_sections", rgTab: "sc_rg_tab" };
 const BLOCKED = new Set(["GBPUSD", "USDJPY"]); // data-only on IQ, never send
 const TF_MS = { "1m": 60e3, "5m": 300e3, "15m": 900e3, "1h": 3600e3, "4h": 14400e3, "1d": 86400e3, "1w": 604800e3 };
 
@@ -1457,6 +1457,7 @@ function renderPositions() {
       </div>`;
     }).join("");
   }
+  updateCountBadges(pairs.length, journal().length);
   const j = [...journal()].reverse().slice(0, 30);
   $("#journal").innerHTML = j.length ? j.map((e) => `<div class="j-row">
       <span class="pair">${e.pair}<span class="sub">${new Date(e.t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span></span>
@@ -2494,6 +2495,99 @@ document.querySelectorAll("[data-balance-form]").forEach((form) => {
   });
 });
 renderAccountBalance();
+
+
+/* ---------- Collapsible sections (accordion) + Results & Growth tabs ---------- */
+/* Default open unless listed false. User choices persist in localStorage.
+   Default hidden: webhook, manual, analytics, open signals, sent signals.
+   Entry Signal + chart are never collapsible. Collapsing stops nothing:
+   timers/scans keep running, canvases redraw on expand. */
+const SECTION_DEFAULTS = {
+  "results-growth": true, "calendar": true, "favorites": true, "tradeable": true,
+  "open-signals": false, "sent-signals": false, "analytics": false,
+  "manual": false, "webhook": false, "settings": false,
+};
+function resolveSectionOpen(id, stored) {
+  if (stored && typeof stored[id] === "boolean") return stored[id];
+  return SECTION_DEFAULTS[id] !== false;
+}
+function loadSectionState() {
+  try { const s = JSON.parse(localStorage.getItem(LS.sections) || "null");
+    return s && typeof s === "object" ? s : {}; } catch { return {}; }
+}
+function saveSectionState(id, open) {
+  const s = loadSectionState(); s[id] = open;
+  try { localStorage.setItem(LS.sections, JSON.stringify(s)); } catch {}
+}
+function updateCountBadges(openCount, sentCount) {
+  const ob = $("#open-badge"), sb = $("#sent-badge");
+  if (ob) { ob.textContent = String(openCount); ob.classList.toggle("hidden", !openCount); }
+  if (sb) { sb.textContent = String(sentCount); sb.classList.toggle("hidden", !sentCount); }
+}
+function setSectionOpen(el, open, opts = {}) {
+  const id = el.dataset.collapse;
+  const startH = opts.animate ? el.offsetHeight : 0;
+  el.classList.toggle("collapsed", !open);
+  const chev = el.querySelector(":scope > .collapse-head .collapse-chev");
+  if (chev) chev.setAttribute("aria-expanded", String(open));
+  if (opts.persist) saveSectionState(id, open);
+  if (opts.animate && el.animate && startH) {
+    const endH = el.offsetHeight;
+    if (endH && endH !== startH && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      el.animate([{ height: startH + "px" }, { height: endH + "px" }],
+        { duration: 260, easing: "ease" });
+    }
+  }
+  if (open) requestAnimationFrame(() => { drawPnlGraph(); drawChart(); });
+}
+function initCollapsibles() {
+  const stored = loadSectionState();
+  document.querySelectorAll("[data-collapse]").forEach((el) => {
+    const id = el.dataset.collapse;
+    let head = el.querySelector(":scope > .panel-head, :scope > .analytics-head");
+    if (!head) {
+      const h2 = el.querySelector(":scope > h2");
+      if (!h2) return;
+      head = document.createElement("div"); head.className = "panel-head";
+      el.insertBefore(head, h2); head.appendChild(h2);
+    }
+    head.classList.add("collapse-head");
+    const body = document.createElement("div");
+    body.className = "collapse-body"; body.id = "collapse-body-" + id;
+    [...el.children].forEach((child) => { if (child !== head) body.appendChild(child); });
+    el.appendChild(body);
+    const chev = document.createElement("button");
+    chev.type = "button"; chev.className = "collapse-chev"; chev.textContent = "▾";
+    chev.setAttribute("aria-controls", body.id);
+    const title = (head.querySelector("h2") || {}).textContent || id;
+    chev.setAttribute("aria-label", "Show/hide " + title.trim());
+    head.appendChild(chev);
+    head.addEventListener("click", (e) => {
+      const interactive = e.target.closest("button, input, select, textarea, a, label, details");
+      if (interactive && interactive !== chev) return; // controls in header keep working
+      setSectionOpen(el, el.classList.contains("collapsed"), { persist: true, animate: true });
+    });
+    setSectionOpen(el, resolveSectionOpen(id, stored), {});
+  });
+}
+/* Results & Growth combined panel tabs */
+let rgTab = localStorage.getItem(LS.rgTab) === "growth" ? "growth" : "results";
+function setRgTab(name, persist = true) {
+  rgTab = name === "growth" ? "growth" : "results";
+  if (persist) { try { localStorage.setItem(LS.rgTab, rgTab); } catch {} }
+  const r = $("#rg-results"), g = $("#rg-growth");
+  if (r) r.classList.toggle("hidden", rgTab !== "results");
+  if (g) g.classList.toggle("hidden", rgTab !== "growth");
+  document.querySelectorAll("[data-rg-tab]").forEach((b) => {
+    const on = b.dataset.rgTab === rgTab;
+    b.classList.toggle("active", on); b.setAttribute("aria-selected", String(on));
+  });
+  if (rgTab === "growth") requestAnimationFrame(() => drawPnlGraph());
+}
+document.querySelectorAll("[data-rg-tab]").forEach((b) =>
+  b.addEventListener("click", () => setRgTab(b.dataset.rgTab)));
+initCollapsibles();
+setRgTab(rgTab, false);
 
 /* Initial state: PIN gate only */
 renderStyleBar();

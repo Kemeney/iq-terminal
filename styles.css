@@ -771,3 +771,45 @@ html,body{overflow-x:clip;max-width:100%}
   #tradeable-rank .rank-pair .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.66rem}
   #tradeable-rank .verdict-chip{font-size:.66rem;padding:.16rem .42rem}
 }
+
+/* ---------- v10: Results & Growth combined + collapsible sections ---------- */
+.stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.rg-pane{display:flex;flex-direction:column;flex:1;min-height:0}
+.rg-pane.hidden{display:none}
+.rg-est{text-align:left;margin:.15rem 0 .35rem}
+.rg-panel .pnl-wrap{flex:1;min-height:0;height:auto}
+.rg-panel .growth-tabs{margin:.2rem 0 .1rem}
+.positions-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.8rem;align-items:stretch}
+.positions-grid .panel{height:420px}
+.positions-grid #positions,.positions-grid #journal{max-height:none;flex:1}
+.count-badge{display:inline-block;min-width:1.35rem;text-align:center;padding:.05rem .35rem;margin-left:.3rem;
+  border-radius:99px;background:var(--gold,#d4a72c);color:#141414;font-size:.72rem;font-weight:800;vertical-align:middle}
+.count-badge.hidden{display:none}
+/* accordion */
+.collapse-head{cursor:pointer;min-height:44px;-webkit-tap-highlight-color:transparent}
+.collapse-chev{flex:none;width:40px;height:40px;margin-left:auto;border:1px solid var(--line);
+  border-radius:10px;background:transparent;color:var(--muted);font-size:1rem;line-height:1;
+  transition:transform .25s ease,color .2s ease}
+.collapse-chev:hover{color:var(--gold,#d4a72c)}
+.collapsed .collapse-chev{transform:rotate(-90deg)}
+.collapse-body{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
+.collapsed > .collapse-body{display:none!important}
+.panel.collapsed{height:auto!important;min-height:0;align-self:start}
+.panel-grid .collapse-body{overflow-y:auto;scrollbar-width:thin;scrollbar-color:#2a3548 transparent}
+.settings-panel{overflow:hidden}
+.settings-panel .collapse-body{padding-bottom:2.2rem}
+.analytics .analytics-head{background:var(--panel);border:1px solid var(--line);
+  border-radius:var(--radius);padding:.65rem 1.05rem;align-items:center}
+.analytics .collapse-body{overflow:visible}
+.analytics .analytics-grid{margin-top:.8rem}
+@media(max-width:1020px){
+  .stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .cal-panel{grid-column:auto}
+}
+@media(max-width:680px){
+  .stats-grid,.positions-grid{grid-template-columns:minmax(0,1fr)}
+  .positions-grid .panel{height:440px;width:100%}
+  .collapse-head{min-height:48px}
+  .collapse-chev{width:44px;height:44px}
+  .settings-panel .collapse-body{padding-bottom:3rem}
+}

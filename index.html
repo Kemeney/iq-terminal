@@ -7,16 +7,16 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta name="theme-color" content="#0b0e14">
 <title>Infinite Quant Terminal</title>
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797935000">
-<link rel="apple-touch-icon" href="favicon.svg?v=1797935000">
-<link rel="stylesheet" href="styles.css?v=1797935000">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797930754534">
+<link rel="apple-touch-icon" href="favicon.svg?v=1797930754534">
+<link rel="stylesheet" href="styles.css?v=1797930754534">
 </head>
 <body>
 
 <!-- PIN GATE: everything else stays hidden until unlocked -->
 <section id="pin-gate" class="pin-gate">
   <div class="pin-card">
-    <img class="pin-icon" src="favicon.svg?v=1797935000" alt="" width="76" height="76">
+    <img class="pin-icon" src="favicon.svg?v=1797930754534" alt="" width="76" height="76">
     <h1 class="gold pin-name">Infinite Quant Terminal</h1>
     <form id="unlock-form" novalidate>
       <div class="pin-field">
@@ -48,7 +48,7 @@
 <main id="app" class="shell hidden">
   <header class="topbar">
     <div class="brand-row">
-      <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797935000" alt="" width="42" height="42"><h1 class="gold title">Infinite Quant Terminal</h1></div>
+      <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797930754534" alt="" width="42" height="42"><h1 class="gold title">Infinite Quant Terminal</h1></div>
     </div>
     <div class="controls-row">
     <div class="pair-picker">
@@ -153,19 +153,22 @@
   </section>
 
   <section class="stats-grid">
-    <article class="panel stats-panel">
-      <div class="panel-head"><h2>Results</h2><span class="muted small est-label">on $10,000 account (est, verify in IQ)</span></div>
-      <div id="stats" class="panel-scroll"></div>
-      <div id="form-strip" class="form-strip"></div>
-    </article>
-    <article class="panel pnl-panel">
-      <div class="panel-head"><h2>Growth</h2>
-        <span class="graph-toggle growth-tabs"><button data-graph="growth" class="active">Growth</button><button data-graph="balance">Balance</button><button data-graph="profit">Profit</button><button data-graph="drawdown">Drawdown</button><button data-graph="daily">Daily</button></span>
+    <article class="panel rg-panel" data-collapse="results-growth" data-default="open">
+      <div class="panel-head"><h2>Results &amp; Growth</h2>
+        <span class="graph-toggle rg-tabs" role="tablist" aria-label="Results and growth tabs"><button type="button" data-rg-tab="results" class="active" role="tab" aria-selected="true">Results</button><button type="button" data-rg-tab="growth" role="tab" aria-selected="false">Growth</button></span>
       </div>
-      <div id="growth-head" class="growth-head">—</div>
-      <div class="pnl-wrap"><canvas id="pnl-chart"></canvas><div id="pnl-tip" class="pnl-tip hidden"></div><div id="pnl-empty" class="chart-msg hidden">No closed signals yet.</div></div>
+      <div id="rg-results" class="rg-pane">
+        <div class="muted small est-label rg-est">on $10,000 account (est, verify in IQ)</div>
+        <div id="stats" class="panel-scroll"></div>
+        <div id="form-strip" class="form-strip"></div>
+      </div>
+      <div id="rg-growth" class="rg-pane hidden">
+        <span class="graph-toggle growth-tabs"><button data-graph="growth" class="active">Growth</button><button data-graph="balance">Balance</button><button data-graph="profit">Profit</button><button data-graph="drawdown">Drawdown</button><button data-graph="daily">Daily</button></span>
+        <div id="growth-head" class="growth-head">—</div>
+        <div class="pnl-wrap"><canvas id="pnl-chart"></canvas><div id="pnl-tip" class="pnl-tip hidden"></div><div id="pnl-empty" class="chart-msg hidden">No closed signals yet.</div></div>
+      </div>
     </article>
-    <article class="panel cal-panel">
+    <article class="panel cal-panel" data-collapse="calendar" data-default="open">
       <div class="panel-head"><h2>Calendar</h2>
         <span class="cal-nav"><button id="cal-prev" class="ghost small-btn">‹</button><b id="cal-title"></b><button id="cal-next" class="ghost small-btn">›</button></span>
       </div>
@@ -173,11 +176,11 @@
     </article>
   </section>
   <section class="markets-grid">
-    <article class="panel">
+    <article class="panel" data-collapse="favorites" data-default="open">
       <div class="panel-head"><h2>★ Most favorite</h2><span class="muted small">live price · 1h Initial scan</span></div>
       <div id="fav-rank" class="panel-scroll rank-list"></div>
     </article>
-    <article class="panel">
+    <article class="panel" data-collapse="tradeable" data-default="open">
       <div class="panel-head"><h2>Top 10 most tradeable now</h2>
         <button id="scan-refresh" class="ghost small-btn" type="button" title="Rescan all 48 feed pairs">↻ Refresh</button></div>
       <div class="scan-sub muted small">1h Initial scan of all 48 feed pairs — open a pair for the full 15m/1h/4h signal<span id="scan-style-note"></span></div>
@@ -188,24 +191,28 @@
   </section>
   <div id="hit-notices"></div>
 
-  <section class="panel positions-panel">
-    <div class="panel-head">
-      <h2>Open signals</h2>
-      <span class="pos-actions">
-        <span class="muted small est-label">on $10,000 account (est, verify in IQ)</span>
-        <button id="close-all" class="ghost hidden">Close all</button>
-      </span>
-    </div>
-    <div id="positions" class="panel-scroll"></div>
-    <p id="positions-message" class="message" role="status"></p>
-    <div class="panel-head journal-head">
-      <h2>Sent signals</h2>
-      <button id="clear-journal" class="ghost small-btn">Clear</button>
-    </div>
-    <div id="journal" class="panel-scroll"></div>
+  <section class="positions-grid">
+    <article class="panel positions-panel" data-collapse="open-signals" data-default="closed">
+      <div class="panel-head">
+        <h2>Open signals <span id="open-badge" class="count-badge hidden">0</span></h2>
+        <span class="pos-actions">
+          <span class="muted small est-label">on $10,000 account (est, verify in IQ)</span>
+          <button id="close-all" class="ghost hidden">Close all</button>
+        </span>
+      </div>
+      <div id="positions" class="panel-scroll"></div>
+      <p id="positions-message" class="message" role="status"></p>
+    </article>
+    <article class="panel sent-panel" data-collapse="sent-signals" data-default="closed">
+      <div class="panel-head journal-head">
+        <h2>Sent signals <span id="sent-badge" class="count-badge hidden">0</span></h2>
+        <button id="clear-journal" class="ghost small-btn">Clear</button>
+      </div>
+      <div id="journal" class="panel-scroll"></div>
+    </article>
   </section>
 
-  <section class="analytics" aria-label="Analytics">
+  <section class="analytics" aria-label="Analytics" data-collapse="analytics" data-default="closed">
     <div class="analytics-head"><h2>Analytics</h2><span class="muted small">from your sent signals only · <span class="est-label">on $10,000 account (est, verify in IQ)</span></span></div>
     <div class="analytics-grid">
       <article class="panel account-panel"><div class="panel-head"><h2>Account Stats</h2></div>
@@ -239,7 +246,7 @@
   </section>
 
   <section class="panel-grid">
-    <article class="panel">
+    <article class="panel" data-collapse="manual" data-default="closed">
       <h2>Manual signal</h2>
       <form id="signal-form">
         <p class="step"><span>1</span> Pair <em id="manual-pair">Uses the pair selected at the top.</em></p>
@@ -260,7 +267,7 @@
       </form>
     </article>
 
-    <article class="panel">
+    <article class="panel" data-collapse="webhook" data-default="closed">
       <div class="panel-head"><h2>Webhook</h2><span id="webhook-badge" class="badge">Not set</span></div>
       <p class="muted">Paste your IQ webhook URL once. Saved only in this browser on this device — never in the GitHub code.</p>
       <form id="webhook-form">
@@ -275,8 +282,8 @@
       <p class="note">HTTP 200 means <strong>accepted, not filled</strong>. Always verify the position in IQ. Webhook signals are input to the armed algo, which decides.</p>
     </article>
 
-    <article class="panel settings-panel">
-      <h2>Before you send</h2>
+    <article class="panel settings-panel" data-collapse="settings" data-default="closed">
+      <h2>Settings</h2>
       <ul class="rules">
         <li>Pick a Signal Style above the banner: Initial, RSI, Volume Profile, Order Flow, EMA, SMC, ICT FVG, or Confluence (all styles vote). Each style says NO TRADE when its conditions are not clearly met.</li>
         <li>Levels: SL 1R, TP1 2R, TP2 4R, where R = 1h ATR(14).</li>
@@ -333,6 +340,6 @@
   </div>
 </dialog>
 
-<script src="app.js?v=1797935000" defer></script>
+<script src="app.js?v=1797930754534" defer></script>
 </body>
 </html>
