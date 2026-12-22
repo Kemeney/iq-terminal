@@ -7,16 +7,16 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta name="theme-color" content="#0b0e14">
 <title>IQ Terminal</title>
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797929270517">
-<link rel="apple-touch-icon" href="favicon.svg?v=1797929270517">
-<link rel="stylesheet" href="styles.css?v=1797929270517">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797929851867">
+<link rel="apple-touch-icon" href="favicon.svg?v=1797929851867">
+<link rel="stylesheet" href="styles.css?v=1797929851867">
 </head>
 <body>
 
 <!-- PIN GATE: everything else stays hidden until unlocked -->
 <section id="pin-gate" class="pin-gate">
   <div class="pin-card">
-    <img class="pin-icon" src="favicon.svg?v=1797929270517" alt="" width="76" height="76">
+    <img class="pin-icon" src="favicon.svg?v=1797929851867" alt="" width="76" height="76">
     <h1 class="gold pin-name">IQ Terminal</h1>
     <form id="unlock-form" novalidate>
       <div class="pin-field">
@@ -47,7 +47,7 @@
 <!-- APP: hidden until PIN unlock -->
 <main id="app" class="shell hidden">
   <header class="topbar">
-    <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797929270517" alt="" width="34" height="34"><h1 class="gold title">IQ Terminal</h1></div>
+    <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797929851867" alt="" width="34" height="34"><h1 class="gold title">IQ Terminal</h1></div>
     <div class="pair-picker">
       <button type="button" id="pair-btn" aria-haspopup="listbox" aria-expanded="false" title="Choose pair"><span id="pair-btn-label">XAUUSD</span><span class="chev">▾</span></button>
       <div id="pair-panel" class="pair-panel hidden" role="listbox" aria-label="Pairs">
@@ -66,12 +66,24 @@
     <input id="custom-pair" class="hidden" type="text" placeholder="Pair, e.g. NVDAUSD" autocomplete="off" maxlength="14">
     <button id="fav-toggle" class="ghost fav-toggle" title="Favorite this pair" aria-pressed="false">☆</button>
     <div class="mode-toggle" role="group" aria-label="Trading mode">
-      <button id="mode-manual" class="active" aria-pressed="true" title="Manual — confirm before every send"><svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 11V6.5a1.5 1.5 0 0 0-3 0V11m0-5.5v-2a1.5 1.5 0 0 0-3 0V11m0-7.5a1.5 1.5 0 0 0-3 0V12m6-1a1.5 1.5 0 0 1 3 0v3c0 3.9-2.7 7-6.5 7S6 18.4 4.6 15.2L3 11.6c-.3-.8.1-1.6.9-1.9.7-.2 1.4.1 1.8.7L7 12V6.5a1.5 1.5 0 0 1 3 0"/></svg><span class="mode-label">Manual</span></button>
-      <button id="mode-auto" aria-pressed="false" title="Auto — loop scanning while open + unlocked"><svg class="mode-icon loop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span class="mode-label">Auto</span></button>
+      <button id="mode-manual" class="active" aria-pressed="true" aria-label="Manual" title="Manual — confirm before every send"><svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 11V6.5a1.5 1.5 0 0 0-3 0V11m0-5.5v-2a1.5 1.5 0 0 0-3 0V11m0-7.5a1.5 1.5 0 0 0-3 0V12m6-1a1.5 1.5 0 0 1 3 0v3c0 3.9-2.7 7-6.5 7S6 18.4 4.6 15.2L3 11.6c-.3-.8.1-1.6.9-1.9.7-.2 1.4.1 1.8.7L7 12V6.5a1.5 1.5 0 0 1 3 0"/></svg><span class="mode-label">Manual</span></button>
+      <button id="mode-auto" aria-pressed="false" aria-label="Auto" title="Auto — loop scanning while open + unlocked"><svg class="mode-icon loop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span class="mode-label">Auto</span></button>
     </div>
     <span id="auto-badge" class="auto-badge hidden">● AUTO ON</span>
+    <button id="info-btn" class="ghost info-btn" title="Tip: Before you send" aria-label="Tip: Before you send" aria-haspopup="dialog" aria-expanded="false" aria-controls="info-popover"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="8" r="1.3" fill="currentColor" stroke="none"/></svg></button>
     <button id="lock-now" class="ghost lock-btn" title="Lock" aria-label="Lock"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><circle cx="12" cy="16" r="1.6" fill="currentColor" stroke="none"/></svg></button>
   </header>
+
+  <div id="info-popover" class="info-popover hidden" role="dialog" aria-modal="false" aria-labelledby="info-title">
+    <div class="info-head"><h2 id="info-title">Tip: Before you send</h2><button id="info-close" class="ghost info-close" aria-label="Close tip">✕</button></div>
+    <ol class="info-list">
+      <li>Check pair + Long/Short + leverage preset (IQ cap 0.25x/pair).</li>
+      <li>HTTP 200 = accepted, not filled — verify position in IQ.</li>
+      <li>Webhook is input to the armed algo; the algo decides.</li>
+      <li>SL/TP lines are terminal estimates, not attached in IQ — monitor/close in terminal or IQ.</li>
+      <li>Manual asks confirm; Auto sends while page open + unlocked, max 3.</li>
+    </ol>
+  </div>
 
   <section class="session-bar" aria-label="Sessions and clocks">
     <span id="clock-chips" class="clock-chips"></span>
@@ -86,7 +98,10 @@
       <span class="style-label">Signal Style</span>
       <div id="style-chips" class="style-chips" role="group" aria-label="Signal styles"></div>
     </div>
-    <div id="style-mini" class="style-mini" aria-label="All style verdicts"></div>
+    <div class="style-row mini-row">
+      <span class="style-label mini-label">All styles</span>
+      <div id="style-mini" class="style-mini" aria-label="All style verdicts"></div>
+    </div>
     <p id="style-help" class="style-help"></p>
   </section>
 
@@ -118,7 +133,7 @@
       <strong id="ph-pair">XAUUSD</strong>
       <span id="ph-ohlc" class="ohlc">—</span>
       <span id="ph-change"></span>
-      <span class="legend"><span class="ema21">— EMA21</span><span class="ema89">— EMA89</span></span>
+      <span class="legend" title="EMA21 / EMA89 on chart"><span class="ema21">— EMA21</span><span class="ema89">— EMA89</span></span>
       <span id="feed-label" class="feed"></span><span id="candle-timer" class="timer" title="Candle close countdown"></span><span id="updated-ago" class="updated"></span><button id="levels-toggle" class="ghost small-btn active-toggle" title="Show/hide Entry, SL, TP lines" aria-pressed="true">Levels</button><button id="chart-center" class="ghost small-btn" title="Center on latest">⌖ Latest</button>
     </div>
     <nav class="tfs" id="tfs" aria-label="Timeframe">
@@ -309,6 +324,6 @@
   </div>
 </dialog>
 
-<script src="app.js?v=1797929270517" defer></script>
+<script src="app.js?v=1797929851867" defer></script>
 </body>
 </html>

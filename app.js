@@ -860,19 +860,83 @@ function computeSignal(pair, byTF, styleId = selectedStyle, book = null) {
 function renderStyleBar() {
   const chips = $("#style-chips"), mini = $("#style-mini"), help = $("#style-help");
   if (!chips) return;
+  const keepScroll = chips.scrollLeft;
   chips.innerHTML = SIGNAL_STYLES.map((s) =>
     `<button type="button" class="style-chip${s.id === selectedStyle ? " active" : ""}" data-style="${s.id}" title="${s.help}" aria-pressed="${s.id === selectedStyle}">${s.label}</button>`).join("");
   if (help) help.textContent = SIGNAL_STYLES.find((s) => s.id === selectedStyle).help;
   if (mini) {
     const have = stylePair === selectedPair() && Object.keys(styleResults).length;
-    mini.innerHTML = `<span class="mini-label">All styles</span>` + SIGNAL_STYLES.map((s) => {
+    mini.innerHTML = SIGNAL_STYLES.map((s) => {
       const r = have ? styleResults[s.id] : null;
       const v = r ? (r.verdict === "NO TRADE" ? "NO" : r.verdict) : "…";
       const cls = r && r.verdict === "BUY" ? "buy" : r && r.verdict === "SELL" ? "sell" : "";
       return `<button type="button" class="mini-chip ${cls}${s.id === selectedStyle ? " active" : ""}" data-style="${s.id}" title="${s.label}${r ? `: ${r.verdict} · strength ${r.strength}%` : ""}">${s.short} <b>${v}</b></button>`;
     }).join("");
   }
+  chips.scrollLeft = keepScroll;
+  if (mini) mini.scrollLeft = keepScroll;
 }
+/* Style chips + mini verdicts: one aligned grid, sliding either slides both. */
+let styleScrollSyncing = false;
+function syncStyleScroll(source, target) {
+  if (!source || !target || styleScrollSyncing) return;
+  if (Math.abs(target.scrollLeft - source.scrollLeft) < 1) return;
+  styleScrollSyncing = true;
+  target.scrollLeft = source.scrollLeft;
+  requestAnimationFrame(() => { styleScrollSyncing = false; });
+}
+function initStyleScrollSync() {
+  const chips = $("#style-chips"), mini = $("#style-mini");
+  if (!chips || !mini || chips.dataset.syncInit) return;
+  chips.dataset.syncInit = "1";
+  chips.addEventListener("scroll", () => syncStyleScroll(chips, mini), { passive: true });
+  mini.addEventListener("scroll", () => syncStyleScroll(mini, chips), { passive: true });
+  for (const el of [chips, mini]) {
+    el.addEventListener("wheel", (e) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (!d) return;
+      e.preventDefault();
+      el.scrollLeft += d;
+    }, { passive: false });
+    /* mouse drag-to-slide (touch uses native scroll); suppress click after a real drag */
+    let drag = null, dragged = false;
+    el.addEventListener("pointerdown", (e) => {
+      if (e.pointerType !== "mouse") return;
+      drag = { x: e.clientX, left: el.scrollLeft }; dragged = false;
+    });
+    el.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x;
+      if (Math.abs(dx) > 5) dragged = true;
+      if (dragged) el.scrollLeft = drag.left - dx;
+    });
+    const endDrag = () => { drag = null; };
+    el.addEventListener("pointerup", endDrag);
+    el.addEventListener("pointercancel", endDrag);
+    el.addEventListener("pointerleave", endDrag);
+    el.addEventListener("click", (e) => {
+      if (dragged) { e.preventDefault(); e.stopPropagation(); dragged = false; }
+    }, true);
+  }
+}
+initStyleScrollSync();
+
+/* Info tip popover beside Lock */
+(function initInfoPopover() {
+  const btn = $("#info-btn"), pop = $("#info-popover"), closeBtn = $("#info-close");
+  if (!btn || !pop) return;
+  const setOpen = (open) => {
+    pop.classList.toggle("hidden", !open);
+    btn.setAttribute("aria-expanded", String(open));
+  };
+  btn.addEventListener("click", (e) => { e.stopPropagation(); setOpen(pop.classList.contains("hidden")); });
+  if (closeBtn) closeBtn.addEventListener("click", () => setOpen(false));
+  pop.addEventListener("click", (e) => e.stopPropagation());
+  document.addEventListener("click", () => { if (!pop.classList.contains("hidden")) setOpen(false); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") setOpen(false); });
+})();
+
 async function setSignalStyle(id) {
   if (!STYLE_IDS.includes(id) || id === selectedStyle && stylePair === selectedPair()) {
     if (STYLE_IDS.includes(id)) { selectedStyle = id; localStorage.setItem(LS.style, id); renderStyleBar(); }
@@ -902,7 +966,9 @@ function renderSignal(sig, feedLabel) {
   const banner = $("#signal-banner");
   banner.className = `banner ${sig.verdict === "BUY" ? "buy" : sig.verdict === "SELL" ? "sell" : "neutral"}`;
   $("#verdict").textContent = sig.verdict;
-  $("#signal-pair").textContent = `${sig.pair} · feed: ${feedLabel || "—"}${sig.why ? " · " + sig.why : ""}`;
+  const sp = $("#signal-pair");
+  sp.textContent = `${sig.pair}${sig.why ? " · " + sig.why : ""}`;
+  sp.title = `${sig.pair} · feed: ${feedLabel || "—"}`;
   $("#signal-reasons").innerHTML = sig.reasons.map((r) => `<span class="${r.cls}" title="${r.title || ""}">${r.text}</span>`).join("");
   if (sig.side && sig.R > 0) {
     const dir = sig.side === "LONG" ? 1 : -1, e = sig.entry, R = sig.R;
@@ -1060,7 +1126,9 @@ function drawChart() {
 function priceHeader(candle, pair) {
   $("#ph-pair").textContent = pair;
   if (!candle) { $("#ph-ohlc").textContent = "—"; $("#ph-change").textContent = ""; return; }
-  $("#ph-ohlc").textContent = `O ${fmt(candle.o)}  H ${fmt(candle.h)}  L ${fmt(candle.l)}  C ${fmt(candle.c)}`;
+  const ohlcEl = $("#ph-ohlc");
+  ohlcEl.textContent = `O ${fmt(candle.o)} H ${fmt(candle.h)} L ${fmt(candle.l)} C ${fmt(candle.c)}`;
+  ohlcEl.title = `Open ${fmt(candle.o)} · High ${fmt(candle.h)} · Low ${fmt(candle.l)} · Close ${fmt(candle.c)}`;
   const ch = ((candle.c - candle.o) / candle.o) * 100;
   const el = $("#ph-change");
   el.textContent = `${ch >= 0 ? "+" : ""}${ch.toFixed(2)}%`;
@@ -1152,7 +1220,9 @@ async function loadAll() {
     const label = results[0].label;
     chartCandles = byTF[chartTF]; hoverIdx = -1;
     $("#chart-msg").classList.add("hidden");
-    $("#feed-label").textContent = `Feed: ${label} · ${chartTF}`;
+    const fl = $("#feed-label");
+    fl.textContent = `${String(label).split(" ")[0]} · ${chartTF}`;
+    fl.title = `Feed: ${label} · ${chartTF}`;
     priceHeader(chartCandles[chartCandles.length - 1], pair);
     priceMap[pair] = chartCandles[chartCandles.length - 1].c;
     drawChart();
@@ -1176,7 +1246,7 @@ async function loadAll() {
     chartCandles = []; drawChart();
     $("#chart-msg").textContent = `Feed unavailable for ${pair} right now. Manual sender below still works.`;
     $("#chart-msg").classList.remove("hidden");
-    $("#feed-label").textContent = "Feed: unavailable";
+    $("#feed-label").textContent = "No feed"; $("#feed-label").title = "Feed: unavailable";
     priceHeader(null, pair);
     styleResults = {}; stylePair = ""; lastSignalData = null; renderStyleBar();
     renderSignal({ verdict: "NO TRADE", side: null, pair, entry: null, R: null, style: selectedStyle,
@@ -1911,8 +1981,8 @@ function tickClock() {
   const remain = ms - (Date.now() % ms);
   const totalSec = Math.floor(remain / 1000);
   const h = Math.floor(totalSec / 3600), m = Math.floor((totalSec % 3600) / 60), sec = totalSec % 60;
-  $("#candle-timer").textContent = `⏱ ${h ? h + ":" + String(m).padStart(2, "0") : m}:${String(sec).padStart(2, "0")}`;
-  $("#updated-ago").textContent = lastPriceAt ? `updated ${Math.max(0, Math.round((Date.now() - lastPriceAt) / 1000))}s ago` : "";
+  $("#candle-timer").textContent = `⏱${h ? h + ":" + String(m).padStart(2, "0") : m}:${String(sec).padStart(2, "0")}`;
+  $("#updated-ago").textContent = lastPriceAt ? `${Math.max(0, Math.round((Date.now() - lastPriceAt) / 1000))}s ago` : "";
   renderSessionBar();
 }
 
