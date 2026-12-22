@@ -9,21 +9,21 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://accounts.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.googleusercontent.com; font-src 'self'; connect-src https://api.hyperliquid.xyz wss://api.hyperliquid.xyz https://data-api.binance.vision https://api.kraken.com https://api.exchange.coinbase.com https://api.bybit.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://accounts.google.com https://www.gstatic.com https://infinitequant.app https://*.infinitequant.app; frame-src https://iq-terminal.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'none'; form-action 'self'; manifest-src 'self'; upgrade-insecure-requests">
 <title>Infinite Quant Terminal</title>
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797937800000">
-<link rel="apple-touch-icon" href="favicon.svg?v=1797937800000">
-<link rel="stylesheet" href="styles.css?v=1797937800000">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797940410702">
+<link rel="apple-touch-icon" href="favicon.svg?v=1797940410702">
+<link rel="stylesheet" href="styles.css?v=1797940410702">
 </head>
 <body>
 
 <!-- AUTH GATE: Google sign-in + owner approval before anything else -->
-<section id="auth-gate" class="pin-gate">
-  <div class="pin-card auth-card">
-    <img class="pin-icon" src="favicon.svg?v=1797937800000" alt="" width="76" height="76">
-    <h1 class="gold pin-name">Infinite Quant Terminal</h1>
+<section id="auth-gate" class="auth-gate-wrap">
+  <div class="auth-card">
+    <img class="auth-icon" src="favicon.svg?v=1797940410702" alt="" width="76" height="76">
+    <h1 class="gold auth-name">Infinite Quant Terminal</h1>
     <div id="auth-loading" class="auth-state"><span class="spinner" aria-hidden="true"></span><p class="muted">Checking sign-in…</p></div>
     <div id="auth-login" class="auth-state hidden">
       <div id="google-signin" class="gis-wrap" aria-label="Sign in with Google"><span class="muted small">Loading Google sign-in…</span></div>
-      <p class="muted small auth-note">Access needs owner approval. PIN/webhook stay in your browser unless you enable encrypted sync.</p>
+      <p class="muted small auth-note">Access needs owner approval. Your webhook syncs to your Firebase account.</p>
     </div>
     <div id="auth-waiting" class="auth-state hidden">
       <p class="auth-status">⏳ Waiting for owner approval</p>
@@ -41,43 +41,11 @@
   </div>
 </section>
 
-<!-- PIN GATE: shown only after Google sign-in + owner approval -->
-<section id="pin-gate" class="pin-gate hidden">
-  <div class="pin-card">
-    <img class="pin-icon" src="favicon.svg?v=1797937800000" alt="" width="76" height="76">
-    <h1 class="gold pin-name">Infinite Quant Terminal</h1>
-    <form id="unlock-form" novalidate>
-      <div class="pin-field">
-        <input id="pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" minlength="4" maxlength="12" placeholder="PIN" aria-label="PIN" required autofocus>
-        <button type="button" id="pin-toggle" class="eye" aria-label="Show PIN" aria-pressed="false">Show</button>
-      </div>
-      <div id="pin-confirm-wrap" class="hidden">
-        <div class="pin-field">
-          <input id="pin-confirm" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="new-password" minlength="4" maxlength="12" placeholder="Confirm PIN" aria-label="Confirm PIN">
-        </div>
-      </div>
-      <button type="submit" id="pin-submit" class="primary big">Unlock</button>
-    </form>
-    <p id="pin-note" class="muted small pin-note"></p>
-    <p id="pin-message" class="message pin-msg" role="status" aria-live="polite"></p>
-    <button type="button" id="pin-reset" class="reset-link hidden">Forgot PIN? Reset</button>
-  </div>
-</section>
-
-<dialog id="reset-dialog" aria-labelledby="reset-title">
-  <h2 id="reset-title">Reset this device?</h2>
-  <p class="muted">Clears PIN + saved webhook in this browser and deletes the encrypted cloud copy (if sync was on). Journal, results and favorites stay on this device.</p>
-  <div class="dialog-actions">
-    <button id="reset-cancel" class="ghost">Cancel</button>
-    <button id="reset-confirm" class="danger">Reset</button>
-  </div>
-</dialog>
-
-<!-- APP: hidden until PIN unlock -->
+<!-- APP: hidden until Google sign-in + owner approval -->
 <main id="app" class="shell hidden">
   <header class="topbar">
     <div class="brand-row">
-      <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797937800000" alt="" width="42" height="42"><h1 class="gold title">Infinite Quant Terminal</h1></div>
+      <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797940410702" alt="" width="42" height="42"><h1 class="gold title">Infinite Quant Terminal</h1></div>
       <div id="user-chip" class="user-chip hidden"><img id="user-avatar" alt="" width="28" height="28"><span id="user-name"></span><button type="button" id="sign-out" class="ghost small-btn" title="Sign out">Sign out</button></div>
     </div>
     <div class="controls-row">
@@ -100,13 +68,12 @@
     <button id="fav-toggle" class="ghost fav-toggle" title="Favorite this pair" aria-pressed="false">☆</button>
     <div class="mode-toggle" role="group" aria-label="Trading mode">
       <button type="button" id="mode-manual" class="active" aria-pressed="true" aria-label="Manual" title="Manual — confirm before every send"><svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 11V6.5a1.5 1.5 0 0 0-3 0V11m0-5.5v-2a1.5 1.5 0 0 0-3 0V11m0-7.5a1.5 1.5 0 0 0-3 0V12m6-1a1.5 1.5 0 0 1 3 0v3c0 3.9-2.7 7-6.5 7S6 18.4 4.6 15.2L3 11.6c-.3-.8.1-1.6.9-1.9.7-.2 1.4.1 1.8.7L7 12V6.5a1.5 1.5 0 0 1 3 0"/></svg><span class="mode-label">Manual</span></button>
-      <button type="button" id="mode-auto" aria-pressed="false" aria-label="Auto" title="Auto — loop scanning while open + unlocked"><svg class="mode-icon loop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span class="mode-label">Auto</span></button>
+      <button type="button" id="mode-auto" aria-pressed="false" aria-label="Auto" title="Auto — loop scanning while open + signed in"><svg class="mode-icon loop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span class="mode-label">Auto</span></button>
     </div>
     <span id="auto-badge" class="auto-badge hidden">● AUTO ON</span>
     <a id="iq-link" class="ghost iq-btn" href="https://infinitequant.app/agent" target="_blank" rel="noopener" title="Open InfiniteQuant" aria-label="Open InfiniteQuant">IQ</a>
     <button id="share-btn" class="ghost share-btn" title="Share terminal link" aria-label="Share terminal link"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.7 6.8-4.2M8.6 13.3l6.8 4.2"/></svg></button>
     <button id="info-btn" class="ghost info-btn" title="Tip: Before you send" aria-label="Tip: Before you send" aria-haspopup="dialog" aria-expanded="false" aria-controls="info-popover"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="8" r="1.3" fill="currentColor" stroke="none"/></svg></button>
-    <button id="lock-now" class="ghost lock-btn" title="Lock" aria-label="Lock"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><circle cx="12" cy="16" r="1.6" fill="currentColor" stroke="none"/></svg></button>
     </div>
   </header>
 
@@ -117,7 +84,7 @@
       <li>HTTP 200 = accepted, not filled — verify position in IQ.</li>
       <li>Webhook is input to the armed algo; the algo decides.</li>
       <li>SL/TP lines are terminal estimates, not attached in IQ — monitor/close in terminal or IQ.</li>
-      <li>Manual asks confirm; Auto sends while page open + unlocked, max 3.</li>
+      <li>Manual asks confirm; Auto sends while page open + signed in, max 3.</li>
     </ol>
   </div>
 
@@ -303,7 +270,7 @@
 
     <article class="panel" data-collapse="webhook" data-default="open">
       <div class="panel-head"><h2>Webhook</h2><span id="webhook-badge" class="badge">Not set</span></div>
-      <p class="muted">Paste your IQ webhook URL once. Saved in this browser — or encrypted to Firebase if you enable sync in Settings. Never in the GitHub code.</p>
+      <p class="muted">Paste your IQ webhook URL once. It syncs to your Firebase account (only you can read it) and is cached in this browser. Never in the GitHub code.</p>
       <form id="webhook-form">
         <label for="webhook-url">Webhook URL</label>
         <input id="webhook-url" type="url" placeholder="https://…" autocomplete="off" spellcheck="false">
@@ -321,9 +288,9 @@
       <ul class="rules">
         <li>Pick a Signal Style above the banner: Initial, RSI, Volume Profile, Order Flow, EMA, SMC, ICT FVG, or Confluence (all styles vote). Each style says NO TRADE when its conditions are not clearly met.</li>
         <li>Levels: SL 1R, TP1 2R, TP2 4R, where R = 1h ATR(14).</li>
-        <li>MANUAL: confirm before every send. AUTO (only while open + unlocked): sends BUY/SELL from the selected Signal Style for selected + favorite pairs, max 3 open, one per pair, no duplicates. Locks back to MANUAL.</li>
-        <li>Price updates every 5s, chart/signal every 30s while unlocked; locks after 5 idle minutes. SL/TP hit: AUTO auto-sends Close; MANUAL asks you to tap Close.</li>
-        <li>Sharing the link is safe — each person signs in, needs your approval, and uses their own PIN/webhook.</li>
+        <li>MANUAL: confirm before every send. AUTO (only while open + signed in): sends BUY/SELL from the selected Signal Style for selected + favorite pairs, max 3 open, one per pair, no duplicates. Sign-out/reload returns to MANUAL.</li>
+        <li>Price updates every 5s, chart/signal every 30s while signed in. SL/TP hit: AUTO auto-sends Close; MANUAL asks you to tap Close.</li>
+        <li>Sharing the link is safe — each person signs in, needs your approval, and uses their own webhook.</li>
       </ul>
       <details class="settings" open>
         <summary>Settings</summary>
@@ -335,27 +302,9 @@
         <p class="muted small">Used only to estimate $ PnL in this terminal. Verify real balance/equity in IQ.</p>
       </details>
       <details class="settings" open>
-        <summary>Encrypted PIN/webhook sync</summary>
-        <p class="muted small" id="vault-status">Encrypted sync OFF.</p>
-        <p class="muted small">Your webhook is encrypted in this browser with a key from your PIN (6+ digits) before upload — Firebase stores only ciphertext. On a new device: sign in, enter PIN, webhook restored. While sync is on, the webhook lives in memory only and clears on lock.</p>
-        <label for="vault-pin">PIN (6–12 digits)</label>
-        <input id="vault-pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" minlength="6" maxlength="12" placeholder="Your PIN">
-        <div class="inline">
-          <button id="vault-enable" type="button" class="primary small-btn">Enable encrypted sync</button>
-          <button id="vault-disable" type="button" class="ghost small-btn hidden">Disable + delete cloud copy</button>
-        </div>
-        <p id="vault-message" class="message" role="status"></p>
-      </details>
-      <details class="settings">
-        <summary>Change PIN</summary>
-        <form id="change-pin-form">
-          <label for="current-pin">Current PIN</label>
-          <input id="current-pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" minlength="4" maxlength="12" required>
-          <label for="new-pin">New PIN (4–12 digits; 6+ for encrypted sync)</label>
-          <input id="new-pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="new-password" minlength="4" maxlength="12" required>
-          <button type="submit" class="ghost">Change PIN</button>
-        </form>
-        <p id="change-pin-message" class="message" role="status"></p>
+        <summary>Webhook sync</summary>
+        <p class="muted small" id="webhook-sync-status">Webhook sync: checking…</p>
+        <p class="muted small">Your webhook is stored in your Firebase account (Firestore rules: only your approved account can read it — not even the owner) and cached in this browser. Sign in on a new device and it is restored automatically. Your Google account is the only gate, so keep it secure.</p>
       </details>
     </article>
   </section>
@@ -371,9 +320,9 @@
 <dialog id="auto-dialog" aria-labelledby="auto-title">
   <h2 id="auto-title">Turn on AUTO?</h2>
   <ul class="reset-list">
-    <li>Auto-sends BUY/SELL signals from the selected Signal Style to your webhook while this page is open and unlocked — selected pair + favorites.</li>
+    <li>Auto-sends BUY/SELL signals from the selected Signal Style to your webhook while this page is open and signed in — selected pair + favorites.</li>
     <li>At the selected leverage preset (IQ cap 0.25x; 0.30x/0.50x block AUTO). Max <strong>3 open</strong> sent positions tracked by this terminal, one per pair, no duplicate pair+side. (Positions opened outside this terminal are not counted — check IQ.) NO TRADE does nothing.</li>
-    <li>Stops on lock, 5-min relock, or page close. Back to MANUAL after.</li>
+    <li>Stops on sign-out or page close. Back to MANUAL after.</li>
     <li>HTTP 200 = accepted, not filled. Verify in IQ.</li>
   </ul>
   <div class="dialog-actions">
@@ -392,6 +341,6 @@
   </div>
 </dialog>
 
-<script src="app.js?v=1797937800000" defer></script>
+<script src="app.js?v=1797940410702" defer></script>
 </body>
 </html>

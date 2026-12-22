@@ -3,12 +3,9 @@
 Dark charting terminal with a Entry Signal BUY/SELL/NO TRADE signal banner at the top
 and a manual Pair -> Short/Long/Close -> Leverage sender.
 
-- PIN gate first: chart, signal and webhook stay hidden until unlocked;
-  5 minutes without activity locks everything again.
-  PIN is set per device (typed twice to confirm on first setup), stored only
-  as a salted hash in localStorage; 3 wrong attempts = 24-hour cooldown.
-  "Forgot PIN? Reset this device" on the PIN gate clears the PIN, saved
-  webhook and cooldown on that browser only, back to first-time setup.
+- Google sign-in + owner approval first: chart, signal and webhook stay
+  hidden until an approved account signs in; approved users go straight
+  into the terminal (no device lock). Sign out from the header.
 - Signal: EMA21/89 trend must agree on 15m + 1h + 4h, 1h ATR volatility
   gate must be normal, and price must not be overextended from 1h EMA21,
   else NO TRADE. Levels SL 1R / TP1 2R / TP2 4R, R = 1h ATR(14).
@@ -22,12 +19,13 @@ and a manual Pair -> Short/Long/Close -> Leverage sender.
   (3s/6s/12s, then 30s; longer with countdown on HTTP 429).
 - Payload: {pair, side, leverage, target_leverage}. No source field.
   Leverage >0 to 0.25x, default 0.10x. GBPUSD/USDJPY blocked (data-only).
-- Webhook URL is pasted once and stored only in the browser (localStorage),
-  never in this repo.
+- Webhook URL is pasted once, syncs to your Firebase account
+  (`users/{uid}/private/webhook`, self-only in Firestore rules) and is
+  cached in the browser (localStorage). Never in this repo.
 - MANUAL (default): confirm before every send. AUTO: opt-in per session,
   auto-sends BUY/SELL for the selected + favorite pairs while the page is
-  open and unlocked, max 3 open sent positions, one per pair, no duplicates;
-  stops and returns to MANUAL on lock/reload/close.
+  open and signed in, max 3 open sent positions, one per pair, no duplicates;
+  stops and returns to MANUAL on sign-out/reload/close.
 - Favorite pairs row (star to add/remove, saved per device) with live price.
 - Below the chart: open sent signals with live unrealized PnL (est. per
   $10,000 base: direction x price move % x leverage; fees/fills differ,
@@ -74,7 +72,7 @@ TP2 4R (R = 1h ATR) for every style. Journal entries record the style.
   most 1 strong opposite, else NO TRADE.
 
 ## Top 10 most tradeable now
-On unlock/refresh, all 48 feed pairs are scanned (1h candles, concurrency 8,
+On sign-in/refresh, all 48 feed pairs are scanned (1h candles, concurrency 8,
 plus allMids prices) with an Initial-style proxy score: EMA21/89 trend +
 price vs EMA21, ATR volatility gate, overextension guard, 24h move, relative
 volume. Top 10 by strength (BUY/SELL before NO TRADE) with verdict, strength,
@@ -94,16 +92,14 @@ scanned time/count shown. AUDUSD/USDCAD excluded (no feed, manual send only).
   the IQ 0.25x per-pair cap and block Send/AUTO with a warning.
 - Session bar: local + Manila/Dubai clocks, London/New York open-closed with
   countdown. Chart Entry/SL/TP1/TP2 lines with Levels toggle.
-- Security: PIN stored as PBKDF2-HMAC-SHA256 (310k iterations, salted;
-  legacy hashes upgrade on unlock). Webhook must be an https
-  infinitequant.app URL (no userinfo/localhost/IP), revalidated on every
-  send, stored in localStorage — or memory-only when encrypted sync is
-  on (below). All user-derived strings are HTML-escaped; pair names are
-  validated; CSP + no-referrer meta tags. Client-side limits (honest):
-  PIN/cooldown/journal live in localStorage on a shared github.io origin —
-  anyone with device/devtools access can clear them; the PIN is a casual
-  lock, not account security. GitHub Pages cannot set frame-ancestors /
-  clickjacking headers. HTTP 200 = accepted, not filled. Verify in IQ.
+- Security: webhook must be an https infinitequant.app URL (no
+  userinfo/localhost/IP), revalidated on every send. All user-derived
+  strings are HTML-escaped; pair names are validated; CSP + no-referrer
+  meta tags. Client-side limits (honest): journal/webhook cache live in
+  localStorage on a shared github.io origin — anyone with the signed-in
+  device/browser profile can use the terminal as that user. GitHub Pages
+  cannot set frame-ancestors / clickjacking headers. HTTP 200 =
+  accepted, not filled. Verify in IQ.
 
 ## Login + owner approval (Firebase)
 
@@ -111,22 +107,17 @@ Sign-in is Google-only via Firebase Auth (project `iq-terminal`). New users
 are created in Firestore as `users/{uid}` with `status: "pending"` and see a
 waiting screen — the terminal stays hidden until the owner
 (vkimny@gmail.com) approves them in the in-terminal **Access approvals**
-panel (owner only). Approved users then use the existing local PIN gate.
+panel (owner only). Approved users go straight into the terminal.
 Journal/outcomes/favorites/settings sync to `users/{uid}/private/state`.
-**Plaintext webhook URL and PIN never sync.** Opt-in encrypted sync
-(Settings → Encrypted PIN/webhook sync, PIN must be 6–12 digits)
-encrypts the webhook in the browser with a PIN-derived key
-(PBKDF2-HMAC-SHA256 600k iterations, random 16B salt, AES-GCM-256,
-random 12B IV per encryption) and stores only
-`{ciphertext, iv, salt, iterations, updatedAt}` at
-`users/{uid}/private/vault`. New device: sign in → approved → enter PIN
-→ webhook decrypts locally (wrong PIN = AES-GCM failure, counts toward
-the 3-strike 24h cooldown). While sync is on the webhook is memory-only
-(cleared on lock/sign-out; only ciphertext is cached locally), PIN or
-webhook changes re-encrypt and re-upload, clearing the webhook or
-disabling sync deletes the cloud vault. Forgot-PIN reset also deletes
-the cloud vault (Google-approved recovery; the ciphertext is
-unrecoverable without the PIN anyway).
+The webhook syncs to `users/{uid}/private/webhook` as `{url, updatedAt}`:
+on sign-in the newer copy (cloud vs this browser's cache) wins, a
+local-only webhook uploads, and save/change/clear sync immediately.
+Firestore rules make the webhook doc self-only — not even the owner can
+read another user's webhook. There is no PIN layer: the webhook is
+stored in Firestore as-is, protected by the rules and the user's Google
+account, so account security (strong password / 2FA) is what protects
+it. Legacy encrypted-vault docs from the old device-lock version are
+deleted unread on sign-in.
 
 ### Deploy Firestore rules (required once)
 
@@ -155,9 +146,9 @@ Credentials → the web OAuth client: add `https://xaugorithm.github.io` to
 ## Security model (hardened 2026-12-22)
 
 **There is no SQL database** — so classic SQL injection does not apply.
-Storage is Firestore (NoSQL) for login/approval/sync and browser
-localStorage for PIN hash + webhook (or cached vault ciphertext only,
-when encrypted sync is on). The equivalent attack classes are
+Storage is Firestore (NoSQL) for login/approval/sync (including the
+webhook doc) and browser localStorage as a cache. The equivalent
+attack classes are
 handled as follows:
 
 - **Access control (server-side):** Firestore rules in `firestore.rules`
@@ -178,29 +169,27 @@ handled as follows:
   LONG/SHORT/CLOSE, leverage finite and ≤0.25x (CLOSE = 0), blocked pairs
   refused, extra fields dropped. Webhook URL must be https on
   `infinitequant.app` (or a subdomain), no userinfo/IP/localhost, and is
-  revalidated before every send. Plaintext lives only in that browser
-  (localStorage, or memory-only with encrypted sync on) — never synced
-  in plaintext, never in this repo. The optional cloud vault is
-  AES-GCM ciphertext under a PIN-derived key (PBKDF2 600k); Firestore
+  revalidated before every send. The webhook URL is stored in Firestore
+  (`users/{uid}/private/webhook`) as-is — no PIN/encryption layer — and
+  cached in that browser's localStorage; never in this repo. Firestore
   rules make it self-only (not even the owner can read another user's
-  ciphertext), exact-field/type/size capped, approved users only.
-  Residual risk: a leaked ciphertext can be brute-forced offline, which
-  is why sync requires a 6+ digit PIN and 600k iterations; anyone with
-  the unlocked device/browser profile can send as that user — PIN +
-  5-min relock + sign-out mitigate, they do not eliminate it.
+  webhook), exact-field/type/size capped, approved users only, https
+  infinitequant.app host enforced server-side too. Residual risk: the
+  Google account is the only gate — anyone with the signed-in
+  device/browser profile, or a compromised Google account, can send as
+  that user. Sign-out mitigates; it does not eliminate it. Keep Google
+  2FA on.
 - **CSP:** strict meta CSP — scripts only self + gstatic (pinned Firebase
   SDK 12.6.0) + accounts.google.com (official GIS); `connect-src` is an
   explicit allowlist (feed APIs, Firestore/Auth endpoints, infinitequant
   webhook hosts) instead of `https:`; frames only Firebase auth + Google;
   images self/data/googleusercontent; object/base locked; no-referrer.
-- **PIN/session:** PBKDF2-HMAC-SHA256 310k iterations, salted, 3 wrong =
-  24h cooldown, 5-min inactivity relock. Sign-out/revoke locks the
-  terminal, stops AUTO, and clears admin list/quotes plus the decrypted
-  webhook/key from memory. Nothing sensitive is written to the console.
+- **Session:** Firebase Auth local persistence; sign-out/revoke hides the
+  terminal, stops AUTO, and clears the admin list/quotes from the page.
+  Nothing sensitive is written to the console.
 - **Honest limits:** GitHub Pages cannot set response headers, so no
   X-Frame-Options/frame-ancestors (clickjacking), HSTS or
   X-Content-Type-Options control — meta CSP + no-referrer are what a
-  static Pages site can do. The PIN is a casual device lock, not account
-  security; real access control is Google sign-in + owner approval +
-  Firestore rules. Moving to Firebase Hosting would add real headers and
+  static Pages site can do. Real access control is Google sign-in +
+  owner approval + Firestore rules — there is no device PIN. Moving to Firebase Hosting would add real headers and
   same-site auth if that ever matters more than the github.io link.

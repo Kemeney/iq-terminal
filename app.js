@@ -1,7 +1,10 @@
 "use strict";
 const $ = (s) => document.querySelector(s);
-/* Same localStorage keys as the previous version, so an existing PIN/webhook on a device carries over. */
-const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style", accountBalance: "sc_account_balance", sections: "sc_sections", sectionsV2: "sc_sections_defaults_v2", rgTab: "sc_rg_tab", feedSources: "sc_feed_sources", feedSource: "sc_feed_source", syncUpdatedAt: "sc_sync_updated_at", vaultCache: "sc_vault_cache" };
+const LS = { webhook: "sc_webhook", webhookUpdatedAt: "sc_webhook_updated_at", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style", accountBalance: "sc_account_balance", sections: "sc_sections", sectionsV2: "sc_sections_defaults_v2", rgTab: "sc_rg_tab", feedSources: "sc_feed_sources", feedSource: "sc_feed_source", syncUpdatedAt: "sc_sync_updated_at" };
+/* One-time cleanup of legacy device-lock keys from older versions. */
+for (const k of ["sc_pin_hash", "sc_pin_salt", "sc_fails", "sc_cooldown_until", "sc_vault_cache"]) {
+  try { localStorage.removeItem(k); } catch {}
+}
 const BLOCKED = new Set(["GBPUSD", "USDJPY"]); // data-only on IQ, never send
 const TF_MS = { "1m": 60e3, "5m": 300e3, "15m": 900e3, "1h": 3600e3, "4h": 14400e3, "1d": 86400e3, "1w": 604800e3 };
 
@@ -43,13 +46,13 @@ Object.assign(FEEDS, {
 const CRYPTO = new Set(PAIR_GROUPS[0][1]);
 const BINANCE_SYM = { KPEPEUSD: "1000PEPEUSDT" };  // matches kPEPE (1000x PEPE) scale
 
-let unlocked = false;
-let relockTimer = null, refreshTimer = null, lastActivity = 0;
+let appOpen = false;   // true only while signed in + owner-approved
+let refreshTimer = null;
 let chartTF = "15m";
 let chartCandles = [], hoverIdx = -1;
 let signal = { verdict: "NO TRADE", pair: "", entry: null, R: null, side: null, style: "initial", zones: [], extraLines: [] };
 let pendingPayload = null, pendingMsgSel = "#send-message", pendingAction = null;
-let mode = "MANUAL";               // always starts MANUAL; AUTO never persists across lock/reload
+let mode = "MANUAL";               // always starts MANUAL; AUTO never persists across sign-out/reload
 let priceMap = {};                 // pair -> last known live price
 let favQuotes = {};                // pair -> {price, changePct}
 let autoTick = 0;
@@ -61,14 +64,12 @@ const _now = new Date(); let calCursor = { y: _now.getFullYear(), m: _now.getMon
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fin = (v, fb = null) => { if (v === null || v === undefined || v === "") return fb; const n = Number(v); return Number.isFinite(n) ? n : fb; };
 const PAIR_RE = /^[A-Z0-9]{3,14}$/;
-let sessionGen = 0;   // bumped on lock: async completions from before lock must not write state
-/* Cloud sync (Firebase): journal/settings sync as data; webhook syncs ONLY
-   as an AES-GCM ciphertext vault (see vault crypto below) when the user
-   enables it. Plaintext PIN/webhook never leave this browser. */
-let memoryWebhook = "";        // decrypted webhook, memory only while unlocked (sync on)
-let vaultKey = null;           // non-extractable AES-GCM key while unlocked; cleared on lock
-let vaultSaltB64 = "", vaultIterations = 0, vaultStale = false;
-let vaultUid = null;           // uid the cached ciphertext belongs to (set after sign-in)
+let sessionGen = 0;   // bumped on sign-out: async completions from before must not write state
+/* Cloud sync (Firebase): journal/settings sync as data; the webhook syncs
+   to users/{uid}/private/webhook, readable only by that approved user
+   (Firestore rules). A localStorage copy is kept as an offline cache. */
+let webhookSyncedAt = 0;       // updatedAt of the cloud webhook doc last seen/written
+let webhookSyncError = "";     // last sync failure code, for the Settings status line
 const SYNC_KEYS = ["journal", "outcomes", "favorites", "style", "accountBalance", "sections", "rgTab", "feedSource"];
 let applyingCloud = false, syncTimer = null;
 function safeSet(k, v) {
@@ -80,7 +81,7 @@ function safeSet(k, v) {
   return true;
 }
 function msg(sel, text, kind = "") { const e = $(sel); if (e) { e.textContent = text; e.className = `message ${["error","success"].includes(kind) ? kind : ""}`.trim(); } }
-function webhook() { return memoryWebhook || localStorage.getItem(LS.webhook) || ""; }
+function webhook() { return localStorage.getItem(LS.webhook) || ""; }
 /* Editable account balance: $ estimates rescale from stored % (default $10,000). */
 const DEFAULT_BALANCE = 10000;
 function validBalance(v) { const n = Number(v); return isFinite(n) && n > 0 && n <= 100000000 ? n : null; }
@@ -111,7 +112,7 @@ function setAccountBalance(v) {
   safeSet(LS.accountBalance, String(n));
   analyticsSig = "";
   renderAccountBalance();
-  if (unlocked) renderPositions();
+  if (appOpen) renderPositions();
   return true;
 }
 function selectedPair() {
@@ -154,178 +155,47 @@ function renderLeveragePresets() {
   }
 }
 
-/* ---------- PIN gate ---------- */
-/* PIN hash: PBKDF2-HMAC-SHA256, 310k iterations, format "pbkdf2$<iter>$<hex>".
-   Legacy single-round SHA-256 hashes still verify and are upgraded on unlock. */
-const PIN_ITER = 310000;
-const hexOf = (buf) => [...new Uint8Array(buf)].map((x) => x.toString(16).padStart(2, "0")).join("");
-async function hashPin(pin, salt, iter = PIN_ITER) {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", salt: new TextEncoder().encode(salt), iterations: iter, hash: "SHA-256" }, key, 256);
-  return `pbkdf2$${iter}$${hexOf(bits)}`;
-}
-async function legacyHashPin(pin, salt) {
-  return hexOf(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${salt}:${pin}`)));
-}
-async function verifyPin(pin) {
-  const stored = localStorage.getItem(LS.pinHash), salt = localStorage.getItem(LS.pinSalt);
-  if (!stored || !salt || !crypto.subtle) return { ok: false, legacy: false };
-  const m = /^pbkdf2\$(\d+)\$([0-9a-f]+)$/.exec(stored);
-  if (m) return { ok: (await hashPin(pin, salt, Math.min(2000000, +m[1]))) === stored, legacy: false };
-  return { ok: (await legacyHashPin(pin, salt)) === stored, legacy: true };
-}
-async function setPin(pin) {
-  const salt = hexOf(crypto.getRandomValues(new Uint8Array(16)));
-  const hash = await hashPin(pin, salt);   // compute first: never desync salt from hash
-  safeSet(LS.pinSalt, salt);
-  safeSet(LS.pinHash, hash);
-  safeSet(LS.fails, "0"); localStorage.removeItem(LS.cooldown);
-}
-function pinFails() { const n = Number(localStorage.getItem(LS.fails)); return Number.isFinite(n) ? Math.max(0, Math.min(3, Math.floor(n))) : 0; }
-function cooldownUntil() { const n = Number(localStorage.getItem(LS.cooldown)); return Number.isFinite(n) && n > 0 ? n : 0; }
-function pinIsSet() { return Boolean(localStorage.getItem(LS.pinHash) && localStorage.getItem(LS.pinSalt)); }
-/* ---------- Encrypted PIN/webhook vault ----------
-   Opt-in sync: webhook is encrypted in this browser with a key derived
-   from the PIN (PBKDF2-HMAC-SHA256, 600k iterations, random 16B salt,
-   AES-GCM-256, random 12B IV per encryption). Firestore stores ONLY
-   {ciphertext, iv, salt, iterations, updatedAt} at
-   users/{uid}/private/vault. Plaintext PIN/webhook are never uploaded
-   or logged. PIN must be 6-12 digits to enable (offline brute-force
-   resistance if ciphertext ever leaks). */
-// VAULT_CRYPTO_START
-const VAULT_ITER = 600000, VAULT_MIN_PIN = 6;
-function vaultPinOk(pin) { return /^\d{6,12}$/.test(String(pin || "")); }
-function b64Of(buf) {
-  const bytes = new Uint8Array(buf); let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000)
-    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
-function bytesOfB64(b64) {
-  const bin = atob(String(b64 || ""));
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-function validVaultDoc(d) {
+/* ---------- Webhook cloud sync status ---------- */
+/* Cloud doc shape: {url, updatedAt} at users/{uid}/private/webhook.
+   Anything else (extra fields, non-IQ host, junk time) is rejected, so a
+   poisoned doc can never point sends at another host. */
+function validWebhookDoc(d) {
   if (!d || typeof d !== "object" || Array.isArray(d)) return null;
-  const keys = Object.keys(d).sort().join(",");
-  if (keys !== "ciphertext,iterations,iv,salt,updatedAt") return null;
-  const b64 = /^[A-Za-z0-9+/]+={0,2}$/;
-  if (typeof d.ciphertext !== "string" || d.ciphertext.length < 24 || d.ciphertext.length > 4096 || !b64.test(d.ciphertext)) return null;
-  if (typeof d.iv !== "string" || d.iv.length !== 16 || !b64.test(d.iv)) return null;       // 12 bytes
-  if (typeof d.salt !== "string" || d.salt.length !== 24 || !b64.test(d.salt)) return null;   // 16 bytes
-  if (!Number.isInteger(d.iterations) || d.iterations < 600000 || d.iterations > 2000000) return null;
+  if (Object.keys(d).sort().join(",") !== "updatedAt,url") return null;
+  const url = validWebhook(d.url);
+  if (!url) return null;
   if (!Number.isFinite(d.updatedAt) || d.updatedAt <= 0 || d.updatedAt >= 4102444800000) return null;
-  try {
-    if (bytesOfB64(d.iv).length !== 12 || bytesOfB64(d.salt).length !== 16) return null;
-  } catch { return null; }
-  return { ciphertext: d.ciphertext, iv: d.iv, salt: d.salt, iterations: d.iterations, updatedAt: d.updatedAt };
+  return { url, updatedAt: d.updatedAt };
 }
-async function deriveVaultKey(pin, saltBytes, iterations) {
-  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey(
-    { name: "PBKDF2", salt: saltBytes, iterations, hash: "SHA-256" },
-    base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
-}
-async function encryptVaultWithKey(key, saltB64, iterations, webhookUrl) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const plaintext = new TextEncoder().encode(JSON.stringify({ webhook: webhookUrl, v: 1 }));
-  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plaintext);
-  return { ciphertext: b64Of(ct), iv: b64Of(iv), salt: saltB64, iterations, updatedAt: Date.now() };
-}
-async function encryptVault(pin, webhookUrl, iterations = VAULT_ITER) {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const key = await deriveVaultKey(pin, salt, iterations);
-  const doc = await encryptVaultWithKey(key, b64Of(salt), iterations, webhookUrl);
-  return { doc, key };
-}
-/* Throws on wrong PIN (AES-GCM auth failure) or malformed vault. */
-async function decryptVault(pin, rawDoc) {
-  const doc = validVaultDoc(rawDoc);
-  if (!doc) throw new Error("invalid vault");
-  const key = await deriveVaultKey(pin, bytesOfB64(doc.salt), doc.iterations);
-  const pt = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: bytesOfB64(doc.iv) }, key, bytesOfB64(doc.ciphertext));
-  const data = JSON.parse(new TextDecoder().decode(pt));
-  if (!data || data.v !== 1 || typeof data.webhook !== "string" || !data.webhook)
-    throw new Error("invalid vault plaintext");
-  return { webhook: data.webhook, key, salt: doc.salt, iterations: doc.iterations, updatedAt: doc.updatedAt };
-}
-// VAULT_CRYPTO_END
-/* Cached ciphertext (this browser) so relock can decrypt offline.
-   Ciphertext only — safe to keep in localStorage; bound to one uid. */
-function vaultCache() {
-  try {
-    const c = JSON.parse(localStorage.getItem(LS.vaultCache) || "null");
-    if (!c || !vaultUid || c.uid !== vaultUid) return null;
-    return validVaultDoc(c.doc);
-  } catch { return null; }
-}
-function setVaultCache(doc) {
-  const clean = validVaultDoc(doc);
-  if (!clean || !vaultUid) return false;
-  try { localStorage.setItem(LS.vaultCache, JSON.stringify({ uid: vaultUid, doc: clean })); return true; }
-  catch { return false; }
-}
-function clearVaultCache() { try { localStorage.removeItem(LS.vaultCache); } catch {} }
-function vaultEnabled() { return Boolean(vaultCache()); }
-function clearVaultMemory() {
-  memoryWebhook = ""; vaultKey = null; vaultSaltB64 = ""; vaultIterations = 0;
-}
-function renderVaultStatus() {
-  const el = $("#vault-status"); if (!el) return;
-  const doc = vaultCache();
-  el.textContent = doc
-    ? `Encrypted sync ON · last synced ${new Date(doc.updatedAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}${vaultStale ? " · cloud copy is stale — re-enable below with your PIN to re-sync" : ""}. Webhook is memory-only while unlocked.`
-    : "Encrypted sync OFF. Webhook stays in this browser only. Enable to restore it on a new device with your PIN (6+ digits).";
-  const dis = $("#vault-disable"); if (dis) dis.classList.toggle("hidden", !doc);
-  const en = $("#vault-enable"); if (en) en.textContent = doc ? "Re-sync encrypted webhook" : "Enable encrypted sync";
-}
-
-function renderPinGate() {
-  const cd = cooldownUntil();
-  const vaultMode = vaultEnabled();              // synced webhook waiting for PIN
-  const firstTime = !pinIsSet() && !vaultMode;
-  $("#pin-confirm-wrap").classList.toggle("hidden", !firstTime);
-  $("#pin-reset").classList.toggle("hidden", firstTime);
-  $("#pin-submit").textContent = firstTime ? "Set PIN" : "Unlock";
-  $("#pin").placeholder = firstTime ? "New PIN (6+ digits for sync)" : "PIN";
-  $("#pin").autocomplete = firstTime ? "new-password" : "current-password";
-  const note = $("#pin-note");
-  if (note) note.textContent = vaultMode
-    ? "Enter your PIN to unlock your synced webhook."
-    : firstTime ? "Use 6+ digits if you want encrypted webhook sync." : "";
-  if (cd > Date.now() && !firstTime) {
-    msg("#pin-message", `Locked until ${new Date(cd).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`, "error");
-  } else if (firstTime) msg("#pin-message", "");
-  else {
-    const fails = pinFails();
-    msg("#pin-message", fails > 0 ? `${3 - fails} attempts left` : "", fails > 0 ? "error" : "");
-  }
+function renderWebhookSyncStatus() {
+  const el = $("#webhook-sync-status"); if (!el) return;
+  const set = Boolean(validWebhook(webhook()));
+  el.textContent = webhookSyncError
+    ? `Webhook sync: last sync failed (${webhookSyncError}) — saved in this browser, will retry on next sign-in/save.`
+    : set && webhookSyncedAt
+      ? `Webhook sync ON · last synced ${new Date(webhookSyncedAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}. Sign in on a new device to restore it.`
+      : set ? "Webhook saved in this browser · syncs to your account on save/sign-in."
+      : "No webhook saved yet. Paste it above — it syncs to your account automatically.";
 }
 function showApp() {
   if (!authApproved) return;   // Google sign-in + owner approval required first
-  unlocked = true;
-  $("#pin-gate").classList.add("hidden");
+  appOpen = true;
+  $("#auth-gate").classList.add("hidden");
   $("#app").classList.remove("hidden");
-  armRelock();
-  for (const fn of [syncPairBtn, renderAccountBalance, renderWebhook, renderPreview, renderMode, renderStyleBar, renderFavorites, renderPositions, renderFeedSources, renderVaultStatus]) {
-    try { fn(); } catch { /* one panel must not block unlock */ }
+  for (const fn of [syncPairBtn, renderAccountBalance, renderWebhook, renderPreview, renderMode, renderStyleBar, renderFavorites, renderPositions, renderFeedSources, renderWebhookSyncStatus]) {
+    try { fn(); } catch { /* one panel must not block opening the terminal */ }
   }
-  requestAnimationFrame(() => { if (unlocked) loadAll(); }); // after unhide layout, so canvas has real size
-  setTimeout(() => { if (unlocked && !loadInFlight) rankMarkets(); }, 6000); // scan last: it must never starve chart/signal
+  requestAnimationFrame(() => { if (appOpen) loadAll(); }); // after unhide layout, so canvas has real size
+  setTimeout(() => { if (appOpen && !loadInFlight) rankMarkets(); }, 6000); // scan last: it must never starve chart/signal
   clearInterval(refreshTimer);
-  refreshTimer = setInterval(() => { if (unlocked && !document.hidden) loadAll(); }, 30000);
+  refreshTimer = setInterval(() => { if (appOpen && !document.hidden) loadAll(); }, 30000);
   clearInterval(priceTimer);
-  priceTimer = setInterval(() => { if (unlocked && !document.hidden) pollPrices(); }, 5000);
+  priceTimer = setInterval(() => { if (appOpen && !document.hidden) pollPrices(); }, 5000);
   clearInterval(clockTimer);
   clockTimer = setInterval(tickClock, 1000); tickClock();
 }
-function lock() {
-  unlocked = false;
-  clearVaultMemory();   // decrypted webhook + key gone; ciphertext cache stays for PIN re-entry
+function hideApp() {
+  appOpen = false;
   sessionGen++;
   pendingPayload = null; pendingAction = null;
   for (const d of document.querySelectorAll("dialog[open]")) { try { d.close(); } catch {} }
@@ -335,134 +205,17 @@ function lock() {
     const el = $(id); if (el) el.innerHTML = "";
   }
   cancelFeedRetry(); setFeedLoading(false);
-  mode = "MANUAL"; renderMode();   // AUTO always stops on lock
-  clearInterval(refreshTimer); clearInterval(priceTimer); clearInterval(clockTimer); clearTimeout(relockTimer); clearTimeout(customTimer);
+  mode = "MANUAL"; renderMode();   // AUTO always stops on sign-out/revoke
+  clearInterval(refreshTimer); clearInterval(priceTimer); clearInterval(clockTimer); clearTimeout(customTimer);
   chartCandles = []; signal = { verdict: "NO TRADE", pair: "", entry: null, R: null, side: null, style: selectedStyle, zones: [], extraLines: [] };
   styleResults = {}; stylePair = ""; lastSignalData = null;
   $("#app").classList.add("hidden");          // hide signal, chart, webhook — everything
-  if (authApproved) { $("#auth-gate").classList.add("hidden"); $("#pin-gate").classList.remove("hidden"); }
-  else { $("#pin-gate").classList.add("hidden"); $("#auth-gate").classList.remove("hidden"); }
-  $("#pin").value = ""; $("#pin-confirm").value = ""; renderPinGate();
-  if (authApproved) {
-    setTimeout(() => $("#pin").focus(), 50);
-    if (typeof loadVault === "function") loadVault().then(renderPinGate).catch(() => {});
-  }
+  $("#auth-gate").classList.remove("hidden");
 }
-function armRelock() {
-  clearTimeout(relockTimer);
-  if (unlocked) relockTimer = setTimeout(lock, 5 * 60 * 1000);
-}
-for (const ev of ["pointerdown", "keydown", "touchstart", "wheel"]) {
-  document.addEventListener(ev, () => {
-    if (!unlocked) return;
-    const now = Date.now();
-    if (now - lastActivity > 5000) { lastActivity = now; armRelock(); }
-  }, { passive: true });
-}
-function pinStrike() {
-  const fails = pinFails() + 1;
-  if (fails >= 3) {
-    safeSet(LS.cooldown, String(Date.now() + 24 * 3600 * 1000));
-    safeSet(LS.fails, "0");
-  } else safeSet(LS.fails, String(fails));
-  renderPinGate();
-  if (cooldownUntil() <= Date.now())
-    msg("#pin-message", `Wrong PIN · ${3 - pinFails()} left`, "error");
-}
-$("#unlock-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (!authApproved) { msg("#pin-message", "Sign in and get owner approval first.", "error"); return; }
-  const pin = $("#pin").value.trim();
-  const confirm = $("#pin-confirm").value.trim();
-  $("#pin").value = ""; $("#pin-confirm").value = "";
-  if (!/^\d{4,12}$/.test(pin)) { msg("#pin-message", "4–12 digits.", "error"); $("#pin").focus(); return; }
-  const vaultDoc = vaultCache();
-  if (cooldownUntil() > Date.now() && (pinIsSet() || vaultDoc)) { renderPinGate(); return; }
-  /* Encrypted sync: PIN decrypts the synced webhook (new-device flow).
-     AES-GCM failure = wrong PIN and counts toward the 3-strike cooldown. */
-  if (vaultDoc) {
-    try {
-      const out = await decryptVault(pin, vaultDoc);
-      const url = validWebhook(out.webhook);
-      if (!url) { msg("#pin-message", "Synced webhook is invalid — reset this device and re-paste it.", "error"); return; }
-      memoryWebhook = url; vaultKey = out.key;
-      vaultSaltB64 = out.salt; vaultIterations = out.iterations; vaultStale = false;
-      localStorage.removeItem(LS.webhook);        // memory-only while sync is on
-      try { await setPin(pin); } catch {}          // local hash follows the vault PIN
-      safeSet(LS.fails, "0");
-      showApp(); return;
-    } catch {
-      /* Vault PIN may differ from this device's local PIN (changed on
-         another device). A correct local PIN still unlocks locally; the
-         cloud copy is marked stale until re-synced in Settings. */
-      if (pinIsSet()) {
-        let verdict = { ok: false };
-        try { verdict = await verifyPin(pin); } catch {}
-        if (verdict.ok) {
-          safeSet(LS.fails, "0");
-          memoryWebhook = validWebhook(localStorage.getItem(LS.webhook)) || "";
-          vaultStale = true;
-          showApp();
-          toast("Cloud webhook copy is stale — re-sync in Settings", "error");
-          return;
-        }
-      }
-      pinStrike(); return;
-    }
-  }
-  if (!pinIsSet()) {
-    /* First time: confirm field prevents a typo from becoming the PIN. No attempt is burned. */
-    if (pin !== confirm) {
-      msg("#pin-message", "PINs don't match.", "error");
-      $("#pin").focus(); return;
-    }
-    try { await setPin(pin); } catch { msg("#pin-message", "Secure crypto unavailable here — use the https link.", "error"); return; }
-    memoryWebhook = validWebhook(localStorage.getItem(LS.webhook)) || "";
-    showApp(); return;
-  }
-  let verdict;
-  try { verdict = await verifyPin(pin); }
-  catch { msg("#pin-message", "Secure crypto unavailable here — use the https link.", "error"); return; }
-  if (verdict.ok) {
-    safeSet(LS.fails, "0");
-    if (verdict.legacy) { try { await setPin(pin); } catch {} }  // upgrade hash silently
-    memoryWebhook = validWebhook(localStorage.getItem(LS.webhook)) || "";
-    showApp(); return;
-  }
-  pinStrike();
-});
-/* Show/hide PIN eye toggle (controls both PIN fields) */
-$("#pin-toggle").addEventListener("click", () => {
-  const show = $("#pin").type === "password";
-  $("#pin").type = show ? "text" : "password";
-  $("#pin-confirm").type = show ? "text" : "password";
-  const btn = $("#pin-toggle");
-  btn.textContent = show ? "Hide" : "Show";
-  btn.setAttribute("aria-label", show ? "Hide PIN" : "Show PIN");
-  btn.setAttribute("aria-pressed", String(show));
-  $("#pin").focus();
-});
-/* Forgot PIN: reset this device. Safe because the saved webhook is wiped too,
-   so a reset can never be used to send signals — it must be re-pasted after unlock. */
-$("#pin-reset").addEventListener("click", () => $("#reset-dialog").showModal());
-$("#reset-cancel").addEventListener("click", () => $("#reset-dialog").close());
-$("#reset-confirm").addEventListener("click", async () => {
-  for (const key of [LS.pinHash, LS.pinSalt, LS.fails, LS.cooldown, LS.webhook]) {
-    localStorage.removeItem(key);
-  }
-  clearVaultMemory(); clearVaultCache(); vaultStale = false;
-  if (typeof deleteVaultDoc === "function") await deleteVaultDoc().catch(() => {});
-  $("#reset-dialog").close();
-  $("#pin").value = ""; $("#pin-confirm").value = "";
-  renderPinGate();   // back to first-time "Create your PIN" state
-  msg("#pin-message", "Reset. Set a new PIN.", "success");
-  $("#pin").focus();
-});
-$("#lock-now").addEventListener("click", lock);
-/* Share: only the public terminal link — never PIN, webhook, or journal data. */
+/* Share: only the public terminal link — never webhook or journal data. */
 const SHARE_PAYLOAD = Object.freeze({
   title: "Infinite Quant Terminal",
-  text: "Infinite Quant Terminal — set your own PIN and webhook",
+  text: "Infinite Quant Terminal — sign in and set your own webhook",
   url: "https://xaugorithm.github.io/iq-terminal/",
 });
 async function copyShareLink() {
@@ -486,44 +239,7 @@ $("#share-btn")?.addEventListener("click", async () => {
   try { await copyShareLink(); }
   catch { toast(SHARE_PAYLOAD.url); }
 });
-$("#change-pin-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const cur = $("#current-pin").value.trim(), next = $("#new-pin").value.trim();
-  $("#current-pin").value = ""; $("#new-pin").value = "";
-  let verdict;
-  try { verdict = await verifyPin(cur); } catch { verdict = { ok: false }; }
-  if (!verdict.ok) {
-    const f = pinFails() + 1; safeSet(LS.fails, String(f));
-    msg("#change-pin-message", "Current PIN is wrong.", "error"); return;
-  }
-  safeSet(LS.fails, "0");
-  if (!/^\d{4,12}$/.test(next)) { msg("#change-pin-message", "New PIN must be 4–12 digits.", "error"); return; }
-  const syncOn = vaultEnabled();
-  if (syncOn && !vaultPinOk(next)) {
-    msg("#change-pin-message", "Encrypted sync is on — new PIN must be 6–12 digits.", "error"); return;
-  }
-  try {
-    const syncUrl = syncOn ? validWebhook(webhook()) : null;
-    if (syncOn && syncUrl) {
-      /* Re-encrypt + upload under the new PIN first; abort the change if
-         the upload fails so local and cloud PINs never silently diverge. */
-      const { doc, key } = await encryptVault(next, syncUrl);
-      await uploadVaultDoc(doc);
-      vaultKey = key; vaultSaltB64 = doc.salt; vaultIterations = doc.iterations;
-      vaultStale = false; setVaultCache(doc);
-      localStorage.removeItem(LS.webhook);
-    }
-    if (syncOn && !syncUrl) { await deleteVaultDoc().catch(() => {}); clearVaultCache(); vaultStale = false; }
-    await setPin(next); armRelock();
-    renderVaultStatus();
-    msg("#change-pin-message", syncOn ? "PIN changed · encrypted webhook re-synced." : "PIN changed.", "success");
-  } catch (err) {
-    msg("#change-pin-message", "PIN not changed — encrypted sync upload failed (" +
-      (err.code || err.message || "error") + "). Check connection/rules and retry.", "error");
-  }
-});
-
-/* ---------- Webhook (localStorage, or memory-only + encrypted vault) ---------- */
+/* ---------- Webhook (localStorage cache + Firestore sync) ---------- */
 function validWebhook(u) {
   try {
     const url = new URL(String(u || "").trim());
@@ -542,7 +258,7 @@ function renderWebhook() {
   const valid = validWebhook(webhook());
   const set = Boolean(valid);
   const b = $("#webhook-badge");
-  b.textContent = set ? `Saved · ${new URL(valid).hostname}${vaultEnabled() ? " · encrypted sync" : ""}` : (webhook() ? "Saved URL invalid — re-paste" : "Not set");
+  b.textContent = set ? `Saved · ${new URL(valid).hostname}${webhookSyncedAt ? " · synced" : ""}` : (webhook() ? "Saved URL invalid — re-paste" : "Not set");
   b.className = `badge ${set ? "ready" : ""}`;
   $("#webhook-url").placeholder = set ? "Saved •••••••• (paste to replace)" : "https://…";
   updateBannerSend(); renderPreview();
@@ -552,80 +268,30 @@ $("#webhook-form").addEventListener("submit", async (e) => {
   const url = validWebhook($("#webhook-url").value);
   if (!url) { msg("#webhook-message", "Paste your IQ https webhook URL (infinitequant.app).", "error"); return; }
   $("#webhook-url").value = "";
-  memoryWebhook = url;
-  if (vaultEnabled() && vaultKey) {
-    try {
-      const doc = await encryptVaultWithKey(vaultKey, vaultSaltB64, vaultIterations, url);
-      await uploadVaultDoc(doc);
-      setVaultCache(doc); vaultStale = false;
-      localStorage.removeItem(LS.webhook);       // memory-only while sync is on
-      msg("#webhook-message", "Saved · encrypted and synced.", "success");
-    } catch (err) {
-      safeSet(LS.webhook, url);                  // keep locally so sends still work
-      vaultStale = true;
-      msg("#webhook-message", "Saved in this browser — encrypted sync failed (" +
-        (err.code || err.message || "error") + "). Re-sync in Settings.", "error");
-    }
-  } else if (vaultEnabled()) {
-    safeSet(LS.webhook, url); vaultStale = true;
-    msg("#webhook-message", "Saved in this browser — re-sync encrypted copy in Settings with your PIN.", "error");
-  } else {
-    safeSet(LS.webhook, url);
-    msg("#webhook-message", "Saved in this browser only.", "success");
+  const at = Date.now();
+  safeSet(LS.webhook, url); safeSet(LS.webhookUpdatedAt, String(at));
+  try {
+    await uploadWebhookDoc(url, at);
+    msg("#webhook-message", "Saved · synced to your account.", "success");
+  } catch (err) {
+    webhookSyncError = err.code || err.message || "error";
+    msg("#webhook-message", "Saved in this browser — cloud sync failed (" + webhookSyncError +
+      "). Firestore rules may need republishing.", "error");
   }
-  renderWebhook(); renderVaultStatus();
+  renderWebhook(); renderWebhookSyncStatus();
 });
 $("#webhook-clear").addEventListener("click", async () => {
-  memoryWebhook = "";
   localStorage.removeItem(LS.webhook);
-  if (vaultEnabled()) {
-    try { await deleteVaultDoc(); } catch {}
-    clearVaultCache(); vaultKey = null; vaultSaltB64 = ""; vaultIterations = 0; vaultStale = false;
-    msg("#webhook-message", "Webhook cleared · encrypted cloud copy deleted.");
-  } else msg("#webhook-message", "Webhook cleared from this browser.");
-  renderWebhook(); renderVaultStatus();
-});
-/* ----- Encrypted sync settings (enable / disable) ----- */
-$("#vault-enable")?.addEventListener("click", async () => {
-  const pin = $("#vault-pin").value.trim();
-  $("#vault-pin").value = "";
-  if (!vaultPinOk(pin)) {
-    msg("#vault-message", "Encrypted sync needs a 6–12 digit PIN. Change your PIN below first, then enable.", "error");
-    return;
-  }
-  let verdict = { ok: false };
-  try { verdict = await verifyPin(pin); } catch {}
-  if (!verdict.ok) {
-    const f = pinFails() + 1; safeSet(LS.fails, String(f));
-    msg("#vault-message", "PIN is wrong.", "error"); return;
-  }
-  safeSet(LS.fails, "0");
-  const url = validWebhook(webhook());
-  if (!url) { msg("#vault-message", "Save your webhook URL above first, then enable encrypted sync.", "error"); return; }
+  safeSet(LS.webhookUpdatedAt, String(Date.now()));
+  webhookSyncedAt = 0;
   try {
-    const { doc, key } = await encryptVault(pin, url);
-    await uploadVaultDoc(doc);
-    vaultKey = key; vaultSaltB64 = doc.salt; vaultIterations = doc.iterations;
-    vaultStale = false; setVaultCache(doc);
-    memoryWebhook = url;
-    localStorage.removeItem(LS.webhook);         // memory-only while sync is on
-    msg("#vault-message", "Encrypted sync on. New device: sign in, enter PIN, webhook restored.", "success");
+    await deleteWebhookDoc();
+    msg("#webhook-message", "Webhook cleared · cloud copy deleted.");
   } catch (err) {
-    msg("#vault-message", "Could not enable encrypted sync (" +
-      (err.code || err.message || "error") + "). Firestore rules may need republishing.", "error");
+    webhookSyncError = err.code || err.message || "error";
+    msg("#webhook-message", "Cleared in this browser — cloud delete failed (" + webhookSyncError + ").", "error");
   }
-  renderWebhook(); renderVaultStatus();
-});
-$("#vault-disable")?.addEventListener("click", async () => {
-  try { await deleteVaultDoc(); }
-  catch (err) {
-    msg("#vault-message", "Could not delete cloud copy (" + (err.code || err.message || "error") + ") — sync stays on.", "error");
-    return;
-  }
-  if (memoryWebhook) safeSet(LS.webhook, memoryWebhook);   // keep local copy
-  clearVaultCache(); vaultKey = null; vaultSaltB64 = ""; vaultIterations = 0; vaultStale = false;
-  msg("#vault-message", "Encrypted sync off · cloud copy deleted · webhook kept in this browser.", "success");
-  renderWebhook(); renderVaultStatus();
+  renderWebhook(); renderWebhookSyncStatus();
 });
 
 /* ---------- Data ---------- */
@@ -717,7 +383,7 @@ function setFeedSource(id) {
   scanAt = 0; scanResults = {}; rankCache = {};
   cancelFeedRetry(); feedRetry.attempt = 0;
   renderFeedSources(); renderRankings();
-  if (changed && unlocked) loadAll();   // immediate reload with loading state
+  if (changed && appOpen) loadAll();   // immediate reload with loading state
   return true;
 }
 /* Does this source carry the pair at all? (tf only matters for Coinbase,
@@ -736,7 +402,7 @@ function unavailableError(pair, sourceId) {
 }
 /* ---------- Feed loading spinner + auto-retry with backoff ----------
    Attempts: 3s, 6s, 12s, then every 30s. HTTP 429 backs off harder
-   (15s, 30s, 60s…) with a visible countdown. Generation-guarded: lock,
+   (15s, 30s, 60s…) with a visible countdown. Generation-guarded: sign-out,
    hide, pair change or source change cancels pending retries. */
 const feedRetry = { attempt: 0, timer: null, tick: null, gen: 0 };
 function retryDelayMs(attempt, is429) {
@@ -774,7 +440,7 @@ function scheduleFeedRetry(pair, err) {
   feedRetry.tick = setInterval(() => { if (gen === feedRetry.gen) label(); }, 500);
   feedRetry.timer = setTimeout(() => {
     clearInterval(feedRetry.tick);
-    if (gen !== feedRetry.gen || !unlocked || document.hidden) return;
+    if (gen !== feedRetry.gen || !appOpen || document.hidden) return;
     if (sess !== sessionGen || feedSource !== src || selectedPair() !== pair) return;
     loadAll(true);
   }, delay);
@@ -1519,7 +1185,7 @@ function initStyleScrollSync() {
 }
 initStyleScrollSync();
 
-/* Info tip popover beside Lock */
+/* Info tip popover */
 (function initInfoPopover() {
   const btn = $("#info-btn"), pop = $("#info-popover"), closeBtn = $("#info-close");
   if (!btn || !pop) return;
@@ -1543,17 +1209,17 @@ async function setSignalStyle(id) {
   safeSet(LS.style, id);
   renderStyleBar();
   renderRankings();   // Top 10 stays the 1h Initial scan; only its style note updates
-  if (unlocked && lastSignalData && lastSignalData.pair === selectedPair()) {
+  if (appOpen && lastSignalData && lastSignalData.pair === selectedPair()) {
     const { pair, byTF, label } = lastSignalData;
     const gen = loadSeq;
     const book = await fetchOrderBook(pair, styleNeedsBook(id) ? 25000 : 60000);
-    if (selectedStyle !== id || selectedPair() !== pair || gen !== loadSeq || !unlocked) return;
+    if (selectedStyle !== id || selectedPair() !== pair || gen !== loadSeq || !appOpen) return;
     styleResults = computeAllStyles(pair, byTF, book);
     stylePair = pair;
     renderStyleBar();
     renderSignal(styleResults[id], label);
     drawChart();
-  } else if (unlocked) loadAll();
+  } else if (appOpen) loadAll();
 }
 
 function renderSignal(sig, feedLabel) {
@@ -1582,7 +1248,7 @@ function renderSignal(sig, feedLabel) {
 function updateBannerSend() {
   const btn = $("#banner-send");
   const over = !leverageAllowed(selectedLeverage);
-  btn.disabled = !(unlocked && signal.side && webhook() && !over);
+  btn.disabled = !(appOpen && signal.side && webhook() && !over);
   btn.textContent = signal.side ? `Send ${signal.side} ${selectedLeverage.toFixed(2)}x` : "Send to webhook";
   if (signal.side && over) msg("#banner-message", `${selectedLeverage.toFixed(2)}x is above the IQ 0.25x cap — send blocked. Pick 0.20x or lower.`, "error");
   else if (signal.side && !webhook()) msg("#banner-message", "Save your webhook URL below first, then send.", "error");
@@ -1607,7 +1273,7 @@ function drawChart() {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const W = wrap.clientWidth, H = wrap.clientHeight;
   if (!W || !H) {   // layout not ready (just unhidden/collapsed): retry next frame
-    if (!drawChart._retry) drawChart._retry = requestAnimationFrame(() => { drawChart._retry = 0; if (unlocked) drawChart(); });
+    if (!drawChart._retry) drawChart._retry = requestAnimationFrame(() => { drawChart._retry = 0; if (appOpen) drawChart(); });
     return;
   }
   canvas.width = W * dpr; canvas.height = H * dpr;
@@ -1793,7 +1459,7 @@ chartEl.addEventListener("pointerleave", () => {
   drawChart();
 });
 chartEl.addEventListener("wheel", (e) => {
-  e.preventDefault(); armRelock();
+  e.preventDefault();
   zoomChart(e.deltaY > 0 ? 1.12 : 0.89);
 }, { passive: false });
 chartEl.addEventListener("dblclick", centerChart);
@@ -1801,11 +1467,11 @@ $("#chart-center").addEventListener("click", centerChart);
 let resizeRaf = 0;
 window.addEventListener("resize", () => {
   cancelAnimationFrame(resizeRaf);
-  resizeRaf = requestAnimationFrame(() => { if (unlocked) { drawChart(); drawPnlGraph(); } });
+  resizeRaf = requestAnimationFrame(() => { if (appOpen) { drawChart(); drawPnlGraph(); } });
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) { cancelFeedRetry(); setFeedLoading(false); return; }
-  if (unlocked && Date.now() - lastPriceAt > 30000) { loadAll(); pollPrices(); }
+  if (appOpen && Date.now() - lastPriceAt > 30000) { loadAll(); pollPrices(); }
 });
 
 /* ---------- Load chart + signal ----------
@@ -1833,7 +1499,7 @@ document.addEventListener("click", (e) => {
   }
 });
 async function loadAll(isRetry = false) {
-  if (!unlocked) return;
+  if (!appOpen) return;
   chartTF = validTF(chartTF);
   const pair = selectedPair(), seq = ++loadSeq;
   if (!isRetry) { cancelFeedRetry(); feedRetry.attempt = 0; }
@@ -1859,7 +1525,7 @@ async function loadAll(isRetry = false) {
     let chartRes = null, chartErr = null;
     try { chartRes = await fetchCandles(pair, chartTF); }
     catch (e) { chartErr = e; }
-    if (seq !== loadSeq || !unlocked) return;
+    if (seq !== loadSeq || !appOpen) return;
     const byTF = {}; let label = "unavailable";
     if (chartRes) {
       byTF[chartTF] = chartRes.candles; label = chartRes.label;
@@ -1876,7 +1542,7 @@ async function loadAll(isRetry = false) {
     /* 2) signal TFs */
     const rest = ["15m", "1h", "4h"].filter((tf) => tf !== chartTF);
     const settled = await Promise.allSettled(rest.map((tf) => fetchCandles(pair, tf)));
-    if (seq !== loadSeq || !unlocked) return;
+    if (seq !== loadSeq || !appOpen) return;
     const tfErrors = [];
     settled.forEach((r, i) => {
       if (r.status === "fulfilled") { byTF[rest[i]] = r.value.candles; label = r.value.label; }
@@ -1903,7 +1569,7 @@ async function loadAll(isRetry = false) {
     }
     loadFails = 0; lastFeedError = ""; feedRetry.attempt = 0; cancelFeedRetry(); setFeedLoading(false);
     const book = await fetchOrderBook(pair, styleNeedsBook(selectedStyle) ? 25000 : 60000);
-    if (seq !== loadSeq || !unlocked) return;
+    if (seq !== loadSeq || !appOpen) return;
     lastSignalData = { pair, byTF, label };
     styleResults = computeAllStyles(pair, byTF, book);
     stylePair = pair;
@@ -1914,10 +1580,10 @@ async function loadAll(isRetry = false) {
     refreshQuotes();
     if (mode === "AUTO" && seq === loadSeq) {
       await maybeAutoSend(sig);
-      if (seq === loadSeq && mode === "AUTO" && unlocked && ++autoTick % 2 === 0) autoScanFavorites();
+      if (seq === loadSeq && mode === "AUTO" && appOpen && ++autoTick % 2 === 0) autoScanFavorites();
     }
   } catch (err) {
-    if (seq !== loadSeq || !unlocked) return;
+    if (seq !== loadSeq || !appOpen) return;
     const unavailable = Boolean(err && err.unavailable) || !sourceHasPair(feedSource, pair);
     lastFeedError = feedErr(err);
     /* keep last good candles on screen if we have them for this pair */
@@ -2090,7 +1756,7 @@ async function quoteFor(pair) {
 }
 let quotesGen = 0, quotesAt = 0;
 async function refreshQuotes() {
-  if (!unlocked) return;
+  if (!appOpen) return;
   /* Favorites get price/change from the Top-10 scan + 5s allMids poll.
      Fetching 1h candles per favorite here burned Hyperliquid weight
      (candleSnapshot ~20+/call, budget 1,200/min/IP) and starved the chart.
@@ -2103,7 +1769,7 @@ async function refreshQuotes() {
     if (BLOCKED.has(pair)) return;
     try { const q = await quoteFor(pair); if (gen === quotesGen && sess === sessionGen) favQuotes[pair] = q; } catch { /* keep last quote */ }
   }));
-  if (!unlocked || gen !== quotesGen) return;
+  if (!appOpen || gen !== quotesGen) return;
   renderFavorites(); renderPositions(true); checkOutcomes();
 }
 
@@ -2210,7 +1876,7 @@ $("#close-all").addEventListener("click", () => {
     mode = "MANUAL"; renderMode();
     let okN = 0; const failed = [];
     for (const pair of pairs) {
-      if (!unlocked) break;
+      if (!appOpen) break;
       const r = await sendPayload({ pair, side: "CLOSE", leverage: 0, target_leverage: 0 },
         { mode: "MANUAL", msgSel: "#positions-message", entry: priceMap[pair] || null, outcomeFor: openPositions()[pair] || null });
       if (r.ok) okN++; else failed.push(pair);
@@ -2297,7 +1963,7 @@ function autoDecision(open, pair, side) {
   return true;
 }
 async function maybeAutoSend(sig) {
-  if (mode !== "AUTO" || !unlocked || !webhook()) return;
+  if (mode !== "AUTO" || !appOpen || !webhook()) return;
   if (!autoDecision(openPositions(), sig.pair, sig.side)) return;
   const leverage = selectedLeverage;
   if (!leverageAllowed(leverage)) { msg("#banner-message", `AUTO blocked: ${leverage.toFixed(2)}x is above the IQ 0.25x cap.`, "error"); return; }
@@ -2306,10 +1972,10 @@ async function maybeAutoSend(sig) {
     { mode: "AUTO", msgSel: "#banner-message", entry: sig.entry, levels: sig.levels || null, style: sig.style || selectedStyle });
 }
 async function autoScanFavorites() {
-  if (mode !== "AUTO" || !unlocked) return;
+  if (mode !== "AUTO" || !appOpen) return;
   const sel = selectedPair();
   for (const pair of favorites()) {
-    if (mode !== "AUTO" || !unlocked) return;
+    if (mode !== "AUTO" || !appOpen) return;
     if (pair === sel || BLOCKED.has(pair)) continue;
     if (!autoDecision(openPositions(), pair, "LONG")) continue; // full or already open: skip fetch
     try {
@@ -2389,7 +2055,7 @@ function levelsFor(p, entry) {
 }
 const sendsInFlight = new Set();   // one in-flight send per pair: AUTO dedupe cannot race
 async function sendPayload(p, { mode: sendMode = "MANUAL", msgSel = "#send-message", entry = null, levels = undefined, outcomeFor = null, style = null } = {}) {
-  if (!unlocked) return { ok: false, status: 0, locked: true };
+  if (!appOpen) return { ok: false, status: 0, signedOut: true };
   if (sendsInFlight.has(p.pair)) return { ok: false, status: 0, busy: true };
   sendsInFlight.add(p.pair);
   try { return await sendPayloadInner(p, { mode: sendMode, msgSel, entry, levels, outcomeFor, style }); }
@@ -2421,7 +2087,6 @@ async function sendPayloadInner(rawP, { mode: sendMode = "MANUAL", msgSel = "#se
   if (ok && p.side === "CLOSE" && outcomeFor) recordManualOutcome(outcomeFor, entryRef);
   if (ok && p.side !== "CLOSE" && prevOpen && prevOpen.side !== p.side) recordManualOutcome(prevOpen, entryRef);
   renderPositions();
-  armRelock();
   return { ok, status };
 }
 $("#signal-form").addEventListener("submit", (e) => { e.preventDefault(); askConfirm(manualPayload(), "#send-message"); });
@@ -2509,7 +2174,7 @@ function recordManualOutcome(pos, exit) {
   saveOutcomes([...outcomes(), o]);
 }
 async function checkOutcomes() {
-  if (!unlocked || checkingOutcomes) return;
+  if (!appOpen || checkingOutcomes) return;
   checkingOutcomes = true;
   try {
     for (const [pair, pos] of Object.entries(openPositions())) {
@@ -2764,13 +2429,13 @@ $("#pnl-chart").addEventListener("pointerleave", () => $("#pnl-tip").classList.a
 /* ---------- Live price poll (5s) + candle timer + session clock ---------- */
 let pollBusy = false;
 async function pollPrices() {
-  if (!unlocked || pollBusy) return;
+  if (!appOpen || pollBusy) return;
   if (feedSource !== "hyperliquid") return;   // 5s mids are Hyperliquid-only; candles refresh 30s
   pollBusy = true;
   const pairAtStart = selectedPair(), seqAtStart = loadSeq, sess = sessionGen;
   try {
     const mids = await fetchAllMids();
-    if (!unlocked || sess !== sessionGen) return;
+    if (!appOpen || sess !== sessionGen) return;
     const pairs = new Set([pairAtStart, ...favorites(), ...Object.keys(openPositions())]);
     let received = 0;
     for (const pair of pairs) {
@@ -2791,7 +2456,7 @@ async function pollPrices() {
   finally { pollBusy = false; }
 }
 function tickClock() {
-  if (!unlocked || document.hidden) return;
+  if (!appOpen || document.hidden) return;
   const ms = TF_MS[chartTF];
   const lastT = chartCandles.length ? chartCandles[chartCandles.length - 1].t : null;
   let remain = lastT ? lastT + ms - Date.now() : ms - (Date.now() % ms);
@@ -2905,7 +2570,7 @@ $("#levels-toggle").addEventListener("click", () => {
 });
 
 /* ---------- Market ranking: favorites + Top 10 most tradeable ----------
-   On unlock/refresh we scan ALL 48 feed pairs (AUDUSD/USDCAD have no feed)
+   On sign-in/refresh we scan ALL 48 feed pairs (AUDUSD/USDCAD have no feed)
    with 1h candles only — an Initial-style proxy: EMA21/89 trend + price vs
    EMA21, ATR volatility gate, overextension guard, 24h move, relative volume.
    Honest label: open a pair for the full 15m/1h/4h signal in the selected
@@ -2987,12 +2652,12 @@ function topTradeable(results, n = 10) {
     .sort((a, b) => rankScore(b) - rankScore(a) || a.pair.localeCompare(b.pair)).slice(0, n);
 }
 async function rankMarkets(force = false) {
-  if (!unlocked || scanBusy) return;
+  if (!appOpen || scanBusy) return;
   if (!force && scanAt && Date.now() - scanAt < SCAN_RESCAN_MS) { renderRankings(); return; }
   /* Wait for chart/signal load: scan is background, chart is priority. */
-  for (let i = 0; i < 40 && unlocked && loadInFlight; i++)
+  for (let i = 0; i < 40 && appOpen && loadInFlight; i++)
     await new Promise((r) => setTimeout(r, 500));
-  if (!unlocked || scanBusy) return;
+  if (!appOpen || scanBusy) return;
   scanBusy = true; scanDone = 0; scanFailed = 0;
   const sess = sessionGen;
   renderRankings();
@@ -3007,11 +2672,11 @@ async function rankMarkets(force = false) {
     const CHUNK = 6, PAUSE_MS = feedSource === "hyperliquid" ? 7000 : 1500;
     const pairs = scanPairs();
     for (let start = 0; start < pairs.length; start += CHUNK) {
-      if (!unlocked || sess !== sessionGen) break;
+      if (!appOpen || sess !== sessionGen) break;
       if (rateLimited >= 3) { scanDone = scanPairs().length; break; }  // stop feeding a 429
       const chunk = pairs.slice(start, start + CHUNK);
       await mapPool(chunk, SCAN_CONCURRENCY, async (pair) => {
-        if (!unlocked || sess !== sessionGen) return;
+        if (!appOpen || sess !== sessionGen) return;
         try {
           const { candles } = await fetchCandles(pair, "1h", { count: 160, maxAge: 300000 });
           const feed = FEEDS[pair];
@@ -3028,26 +2693,26 @@ async function rankMarkets(force = false) {
         }
         scanDone++;
         const now = Date.now();
-        if (unlocked && (scanDone === scanPairs().length || now - lastRender > 300)) {
+        if (appOpen && (scanDone === scanPairs().length || now - lastRender > 300)) {
           lastRender = now; renderRankings();
         }
       });
       renderRankings(); renderFavorites();
-      if (start + CHUNK < pairs.length && unlocked && sess === sessionGen) {
+      if (start + CHUNK < pairs.length && appOpen && sess === sessionGen) {
         /* pause between chunks; also yield while a chart load is running */
         const until = Date.now() + PAUSE_MS;
-        while (unlocked && sess === sessionGen && (Date.now() < until || loadInFlight))
+        while (appOpen && sess === sessionGen && (Date.now() < until || loadInFlight))
           await new Promise((r) => setTimeout(r, 500));
       }
     }
-    if (unlocked && sess === sessionGen && rateLimited < 3) scanAt = Date.now();
+    if (appOpen && sess === sessionGen && rateLimited < 3) scanAt = Date.now();
     if (rateLimited >= 3) {
       const status = $("#scan-status");
       if (status) status.textContent = `Scan paused — ${sourceLabel(feedSource)} rate limit (429). Chart/signal prioritized; tap Refresh in ~1 min.`;
     }
   } finally {
     scanBusy = false;
-    if (unlocked) { renderRankings(); renderFavorites(); }
+    if (appOpen) { renderRankings(); renderFavorites(); }
   }
 }
 function rankRow(r, i) {
@@ -3470,15 +3135,14 @@ document.querySelectorAll("[data-rg-tab]").forEach((b) =>
 initCollapsibles();
 setRgTab(rgTab, false);
 
-/* Initial state: PIN gate only */
+/* Initial state: auth gate only (initAuth at the end) */
 renderStyleBar();
-renderPinGate();
 
 /* ---------- Firebase login + owner approval gate ----------
    Google sign-in first; new users land as "pending" in Firestore and the
    terminal stays hidden until the owner approves them in the admin panel.
-   Approved users then use the PIN gate. Plaintext webhook/PIN never sync;
-   opt-in encrypted vault ciphertext lives at users/{uid}/private/vault. */
+   Approved users go straight into the terminal — no device lock.
+   The webhook syncs to users/{uid}/private/webhook (self-only in rules). */
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyASVQ5coG-ajqcBN1sit0lxFb9CetS8gzs",
   authDomain: "iq-terminal.firebaseapp.com",
@@ -3520,7 +3184,7 @@ function gateState(user, profile) {
   if (st === "rejected") return "rejected";
   return "pending";
 }
-/* State sync payload: whitelisted keys only — webhook/PIN can never leak in.
+/* State sync payload: whitelisted keys only — the webhook has its own doc and never leaks in here.
    Every value is sanitized both ways: a poisoned cloud doc (or tampered
    localStorage) cannot inject markup, payload fields or junk types. */
 function sanitizeSyncValue(name, v) {
@@ -3581,7 +3245,6 @@ function authShow(state) {
   for (const id of ["#auth-loading", "#auth-login", "#auth-waiting", "#auth-rejected"])
     $(id).classList.toggle("hidden", id !== "#auth-" + state);
   $("#auth-gate").classList.remove("hidden");
-  $("#pin-gate").classList.add("hidden");
   $("#app").classList.add("hidden");
 }
 function authMsg(text, kind = "") { msg("#auth-message", text, kind); }
@@ -3600,25 +3263,20 @@ async function enterApproved() {
   renderUserChip();
   $("#admin-panel").classList.toggle("hidden", gateState(authUser, authProfile) !== "owner");
   if (gateState(authUser, authProfile) === "owner") startAdminListener();
-  await Promise.all([cloudLoadOrUpload(), loadVault()]);
+  await Promise.all([cloudLoadOrUpload(), loadWebhookSync()]);
   if (!authApproved) return;   // revoked while loading
-  if (!unlocked) {   // approved -> existing local PIN gate
-    $("#auth-gate").classList.add("hidden");
-    $("#pin-gate").classList.remove("hidden");
-    renderPinGate();
-    setTimeout(() => $("#pin").focus(), 50);
-  }
+  if (!appOpen) showApp();     // approved -> straight into the terminal
 }
 function leaveApproved(state) {
   const wasApproved = authApproved;
   authApproved = false; cloudReady = false;
-  clearVaultMemory(); clearVaultCache(); vaultStale = false;
+  webhookSyncedAt = 0; webhookSyncError = "";
   clearTimeout(syncTimer);
   if (unsubAdmin) { unsubAdmin(); unsubAdmin = null; }
   $("#admin-panel").classList.add("hidden");
   $("#admin-users").innerHTML = "";           // no user list left in DOM
   priceMap = {}; favQuotes = {};              // drop account-linked quotes
-  if (unlocked || wasApproved) lock();       // lock() shows auth gate when not approved
+  if (appOpen || wasApproved) hideApp();    // hides terminal, shows auth gate
   if (state === "waiting" || state === "rejected") {
     const who = `${authUser?.displayName || ""} ${authUser?.email ? "(" + authUser.email + ")" : ""}`.trim();
     $("#auth-" + state + "-who").textContent = who;
@@ -3718,35 +3376,47 @@ async function cloudLoadOrUpload() {
 }
 
 
-/* ----- Encrypted vault: users/{uid}/private/vault (ciphertext only) ----- */
-async function loadVault() {
-  if (!fb || !authUser || !authApproved) return null;
-  vaultUid = authUser.uid;
+/* ----- Webhook sync: users/{uid}/private/webhook (self + approved only) -----
+   On sign-in: cloud doc vs local cache, newer updatedAt wins. A local-only
+   webhook (older version / first save) uploads; a newer cloud copy fills
+   this device. The legacy encrypted-vault doc is deleted unread — it
+   cannot be decrypted without the old device lock, which is gone. */
+async function loadWebhookSync() {
+  if (!fb || !authUser || !authApproved) return;
+  const uid = authUser.uid;
+  fb.deleteDoc(fb.doc(fb.db, "users", uid, "private", "vault")).catch(() => {});
   try {
-    const snap = await fb.getDoc(fb.doc(fb.db, "users", authUser.uid, "private", "vault"));
-    if (!authApproved || !authUser || authUser.uid !== vaultUid) return null;
-    if (snap.exists()) {
-      const doc = validVaultDoc(snap.data());
-      if (doc) { setVaultCache(doc); return doc; }
-      clearVaultCache(); return null;      // malformed cloud doc: ignore it
+    const snap = await fb.getDoc(fb.doc(fb.db, "users", uid, "private", "webhook"));
+    if (!authApproved || !authUser || authUser.uid !== uid) return;
+    const cloud = snap.exists() ? validWebhookDoc(snap.data()) : null;
+    const localUrl = validWebhook(webhook());
+    const localAt = Number(localStorage.getItem(LS.webhookUpdatedAt)) || 0;
+    if (cloud && cloud.updatedAt > localAt) {
+      safeSet(LS.webhook, cloud.url);
+      safeSet(LS.webhookUpdatedAt, String(cloud.updatedAt));
+      webhookSyncedAt = cloud.updatedAt; webhookSyncError = "";
+    } else if (localUrl) {
+      await uploadWebhookDoc(localUrl, localAt || Date.now());
+    } else {
+      webhookSyncedAt = cloud ? cloud.updatedAt : 0;
     }
-    clearVaultCache();                     // no cloud vault -> sync off
-    return null;
-  } catch {
-    return vaultCache();                   // offline/rules: keep cached ciphertext
+  } catch (e) {
+    webhookSyncError = e.code || e.message || "error";   // local cache still works
   }
+  renderWebhook(); renderWebhookSyncStatus();
 }
-async function uploadVaultDoc(doc) {
+async function uploadWebhookDoc(url, at) {
   if (!fb || !authUser || !authApproved) throw new Error("not signed in / approved");
-  const clean = validVaultDoc(doc);
-  if (!clean) throw new Error("invalid vault document");
-  vaultUid = authUser.uid;
-  await fb.setDoc(fb.doc(fb.db, "users", authUser.uid, "private", "vault"), clean);
+  const clean = validWebhookDoc({ url, updatedAt: at });
+  if (!clean) throw new Error("invalid webhook document");
+  await fb.setDoc(fb.doc(fb.db, "users", authUser.uid, "private", "webhook"), clean);
+  webhookSyncedAt = clean.updatedAt; webhookSyncError = "";
   return clean;
 }
-async function deleteVaultDoc() {
-  if (!fb || !authUser) return;
-  await fb.deleteDoc(fb.doc(fb.db, "users", authUser.uid, "private", "vault"));
+async function deleteWebhookDoc() {
+  if (!fb || !authUser || !authApproved) return;
+  await fb.deleteDoc(fb.doc(fb.db, "users", authUser.uid, "private", "webhook"));
+  webhookSyncedAt = 0; webhookSyncError = "";
 }
 
 /* ----- Google Identity Services (GIS) sign-in ----- */
@@ -3775,7 +3445,7 @@ async function handleGoogleCredential(response) {
     await fb.setPersistence(fb.auth, fb.browserLocalPersistence).catch(() => {});
     const credential = fb.GoogleAuthProvider.credential(idToken);
     await fb.signInWithCredential(fb.auth, credential);
-    authMsg("");   // onAuthStateChanged takes over (approval gate / PIN)
+    authMsg("");   // onAuthStateChanged takes over (approval gate)
   } catch (e) {
     authMsg("Sign-in failed: " + (e.code || "auth/error") +
       (e.message ? " — " + e.message : ""), "error");
@@ -3826,7 +3496,6 @@ async function initAuth() {
     fb.onAuthStateChanged(fb.auth, async (user) => {
       if (unsubProfile) { unsubProfile(); unsubProfile = null; }
       authUser = user; authProfile = null;
-      vaultUid = user ? user.uid : null;
       if (!user) {
         leaveApproved("login");
         initGisButton();   // render official Google button in the login card
@@ -3854,23 +3523,19 @@ async function initAuth() {
   } catch (e) {
     fb = null;
     authShow("login");
-    authMsg("Could not load sign-in (network?). Check connection and retry — terminal stays locked.", "error");
+    authMsg("Could not load sign-in (network?). Check connection and retry — terminal stays hidden.", "error");
     $("#auth-retry").classList.remove("hidden");
   }
 }
-document.querySelectorAll(".auth-signout").forEach((b) =>
-  b.addEventListener("click", () => {
-    clearVaultMemory(); clearVaultCache(); vaultStale = false;
-    window.google?.accounts?.id?.disableAutoSelect?.();
-    if (fb) fb.signOut(fb.auth);
-  }));
-$("#sign-out").addEventListener("click", async () => {
-  clearVaultMemory(); clearVaultCache(); vaultStale = false;
-  if (unlocked) lock();
+async function signOut() {
   authApproved = false;
+  if (appOpen) hideApp();
   window.google?.accounts?.id?.disableAutoSelect?.();
   if (fb) await fb.signOut(fb.auth).catch(() => {});
-});
+}
+document.querySelectorAll(".auth-signout").forEach((b) =>
+  b.addEventListener("click", signOut));
+$("#sign-out").addEventListener("click", signOut);
 $("#auth-retry").addEventListener("click", initAuth);
 let gisResizeTimer = null;
 window.addEventListener("resize", () => {

@@ -31,8 +31,7 @@ service cloud.firestore {
         && (!('decidedBy' in d) || (d.decidedBy is string && d.decidedBy.size() <= 200));
     }
     // Synced state: whitelisted keys, string values only, per-key size caps.
-    // Plaintext webhook URL / PIN are never synced and have no key here;
-    // the webhook may sync ONLY as the encrypted vault below.
+    // The webhook has its own doc (validWebhook below), never a key here.
     function validState(d) {
       return d.keys().hasOnly(['data','updatedAt'])
         && validTime(d.updatedAt)
@@ -50,18 +49,14 @@ service cloud.firestore {
              ['hyperliquid','binance','kraken','coinbase','bybit']);
     }
 
-    // Encrypted webhook vault: ciphertext only, exact fields/types/caps.
-    // Client encrypts with PIN-derived AES-GCM key (PBKDF2 >=600k) before
-    // upload; the server never sees plaintext PIN or webhook.
-    function validVault(d) {
-      return d.keys().hasOnly(['ciphertext','iv','salt','iterations','updatedAt'])
-        && d.ciphertext is string && d.ciphertext.size() >= 24 && d.ciphertext.size() <= 4096
-        && d.ciphertext.matches('^[A-Za-z0-9+/]+={0,2}$')
-        && d.iv is string && d.iv.size() == 16
-        && d.iv.matches('^[A-Za-z0-9+/]+={0,2}$')
-        && d.salt is string && d.salt.size() == 24
-        && d.salt.matches('^[A-Za-z0-9+/]+={0,2}$')
-        && d.iterations is number && d.iterations >= 600000 && d.iterations <= 2000000
+    // Webhook sync doc: {url, updatedAt} only. URL must be https on
+    // infinitequant.app (or a subdomain), size-capped. Stored as-is in
+    // Firestore, protected by these rules + the Google account: readable
+    // only by that approved user — not even the owner (see private match).
+    function validWebhook(d) {
+      return d.keys().hasOnly(['url','updatedAt'])
+        && d.url is string && d.url.size() >= 24 && d.url.size() <= 2048
+        && d.url.matches('https://([A-Za-z0-9-]+\\.)*infinitequant\\.app(/.*)?')
         && validTime(d.updatedAt);
     }
 
@@ -86,9 +81,9 @@ service cloud.firestore {
             && request.resource.data.email == request.auth.token.email);
       allow delete: if isOwner() && resource.data.email != 'vkimny@gmail.com';
 
-      // Private docs: 'state' (synced settings) and 'vault' (encrypted
-      // webhook ciphertext). Vault is self-only — not even the owner can
-      // read another user's ciphertext.
+      // Private docs: 'state' (synced settings) and 'webhook' (synced IQ
+      // webhook URL). Webhook is self-only — not even the owner can read
+      // another user's webhook. Legacy 'vault' docs: delete-only cleanup.
       match /private/{doc} {
         function approvedSelf() {
           return isSelf(uid)
@@ -96,12 +91,12 @@ service cloud.firestore {
         }
         function approved() { return isOwner() || approvedSelf(); }
         allow read: if (doc == 'state' && approved())
-          || (doc == 'vault' && approvedSelf());
+          || (doc == 'webhook' && approvedSelf());
         allow create, update: if (doc == 'state' && approved()
             && validState(request.resource.data))
-          || (doc == 'vault' && approvedSelf()
-            && validVault(request.resource.data));
-        allow delete: if doc in ['state','vault'] && (isSelf(uid) || isOwner());
+          || (doc == 'webhook' && approvedSelf()
+            && validWebhook(request.resource.data));
+        allow delete: if doc in ['state','webhook','vault'] && isSelf(uid);
       }
     }
     // Everything else: denied. No wildcard reads or writes.

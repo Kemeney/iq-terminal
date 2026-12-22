@@ -50,42 +50,22 @@ pre{background:#080b10;border:1px solid var(--line);border-radius:9px;padding:.7
 }
 .logo-mark.small{width:32px;height:32px;border-radius:8px;font-size:.78rem}
 
-/* ---------- PIN gate ---------- */
-.pin-gate{
+/* ---------- Auth gate ---------- */
+.auth-gate-wrap{
   min-height:100dvh;display:grid;place-items:center;padding:1rem;
   background:
     radial-gradient(56rem 30rem at 50% -12%,rgba(216,180,90,.10),transparent 60%),
     radial-gradient(44rem 26rem at 85% 110%,rgba(76,141,255,.07),transparent 60%),
     var(--bg);
 }
-.pin-card{
+.auth-card{
   width:min(25rem,100%);background:linear-gradient(180deg,var(--panel2),var(--panel));
   border:1px solid var(--line2);border-radius:18px;padding:1.7rem 1.6rem 1.4rem;
   box-shadow:0 24px 60px rgba(0,0,0,.55);
 }
-.pin-brand{display:flex;align-items:center;gap:.85rem;margin-bottom:1.35rem}
-.pin-brand h1{font-size:1.55rem;line-height:1.1}
-.pin-card h2{font-size:1.12rem;margin-bottom:.35rem}
-.pin-card .muted{margin:0;line-height:1.55;font-size:.92rem}
-.pin-field{position:relative}
-.pin-field input{
-  font-size:1.35rem;letter-spacing:.45em;text-align:center;padding:.7rem 4.2rem .7rem 1rem;min-height:56px;
-  background:#0a0e15;
-}
-.pin-field input::placeholder{letter-spacing:.45em;color:#39445a}
-.eye{
-  position:absolute;right:.35rem;top:50%;transform:translateY(-50%);
-  min-height:38px;padding:.3rem .6rem;font-size:.78rem;font-weight:700;
-  background:transparent;border-color:transparent;color:var(--muted);
-}
-.eye:hover{color:var(--gold);border-color:transparent}
-.pin-card .big{width:100%;margin-top:1rem;padding:.85rem;font-size:1rem;min-height:52px}
-.reset-link{
-  display:block;margin:.9rem auto 0;background:none;border:none;color:var(--muted);
-  font-size:.88rem;font-weight:600;text-decoration:underline;text-underline-offset:3px;min-height:44px;
-}
-.reset-link:hover{color:var(--gold);border:none}
-.pin-note{text-align:center;margin-top:.4rem}
+.auth-card h2{font-size:1.12rem;margin-bottom:.35rem}
+.auth-card .muted{margin:0;line-height:1.55;font-size:.92rem}
+.auth-card .big{width:100%;margin-top:1rem;padding:.85rem;font-size:1rem;min-height:52px}
 .reset-list{color:var(--muted);line-height:1.65;padding-left:1.15rem;margin:.4rem 0 .8rem}
 dialog{
   background:var(--panel2);color:var(--text);border:1px solid var(--line2);
@@ -110,7 +90,6 @@ dialog h2{margin-bottom:.5rem}
 .tfs button{min-height:36px;padding:.3rem .65rem;color:var(--muted);background:transparent;border:1px solid transparent;border-radius:7px;font-size:.86rem;font-weight:600}
 .tfs button:hover{color:var(--text);border-color:transparent}
 .tfs button.active{background:#232d40;color:#fff;border-color:var(--line2)}
-.lock-btn{margin-left:auto;min-height:40px}
 
 /* ---------- Signal banner ---------- */
 .banner{
@@ -182,23 +161,20 @@ dialog h2{margin-bottom:.5rem}
   .topbar{gap:.45rem}
   .tfs{order:5;width:100%;justify-content:space-between}
   .tfs button{flex:1;padding:.3rem .2rem}
-  .lock-btn{margin-left:auto}
   .banner{grid-template-columns:1fr;padding:.8rem .85rem;gap:.7rem}
   .banner-send{width:100%}
   .banner-send .send{width:100%}
   .chart-wrap{height:55dvh;min-height:340px}
   .feed{margin-left:0;width:100%}
   .panel-grid{grid-template-columns:1fr}
-  .pin-card{padding:1.4rem 1.15rem 1.15rem}
+  .auth-card{padding:1.4rem 1.15rem 1.15rem}
   .dialog-actions button{flex:1}
 }
 
-/* ---------- v2: minimal PIN, icon, mode, favorites, positions ---------- */
-.pin-card{text-align:center;width:min(21rem,100%);padding:2rem 1.5rem 1.3rem}
-.pin-icon{border-radius:18px;box-shadow:0 14px 36px rgba(0,0,0,.55),0 0 0 1px rgba(216,180,90,.25)}
-.pin-name{font-size:1.5rem;margin:.8rem 0 1.3rem;letter-spacing:.01em}
-.pin-card .pin-field{margin-bottom:.6rem}
-.pin-msg{min-height:1.2em;font-size:.84rem}
+/* ---------- v2: minimal auth, icon, mode, favorites, positions ---------- */
+.auth-card{text-align:center;width:min(21rem,100%);padding:2rem 1.5rem 1.3rem}
+.auth-icon{border-radius:18px;box-shadow:0 14px 36px rgba(0,0,0,.55),0 0 0 1px rgba(216,180,90,.25)}
+.auth-name{font-size:1.5rem;margin:.8rem 0 1.3rem;letter-spacing:.01em}
 .brand-icon{border-radius:8px;flex:none}
 .mode-toggle{display:flex;gap:.15rem;background:#0a0e15;border:1px solid var(--line2);border-radius:10px;padding:.18rem}
 .mode-toggle button{min-height:38px;padding:.32rem .85rem;color:var(--muted);background:transparent;border:1px solid transparent;border-radius:7px;font-weight:800;font-size:.82rem;letter-spacing:.06em}
@@ -397,12 +373,6 @@ body{
 }
 .title{font-size:1.16rem}
 .brand-icon{border-radius:9px}
-.lock-btn{
-  margin-left:auto;width:44px;height:44px;min-height:44px;padding:0;
-  display:grid;place-items:center;border-radius:11px;color:var(--muted);
-}
-.lock-btn:hover{color:var(--gold);border-color:rgba(216,180,90,.55);background:rgba(216,180,90,.08)}
-.lock-btn:active{transform:scale(.96)}
 
 /* single slim session bar: clocks, then session */
 .session-bar{flex-wrap:nowrap;padding:.42rem .8rem;gap:.65rem;overflow:hidden}
@@ -586,7 +556,7 @@ html,body{overflow-x:clip;max-width:100%}
   .mode-toggle button{min-height:42px;padding:.3rem .55rem;gap:.3rem}
   .mode-icon{width:17px;height:17px}
   .mode-label{font-size:.68rem;letter-spacing:.03em}
-  #pair-btn,.fav-toggle,.lock-btn{min-height:44px}
+  #pair-btn,.fav-toggle{min-height:44px}
   .style-chip{min-height:38px;font-size:.72rem;padding:.25rem .6rem}
   .mini-chip{min-height:34px;font-size:.7rem}
   .stats-grid,.markets-grid,.analytics-grid,.panel-grid{grid-template-columns:minmax(0,1fr)}
@@ -687,7 +657,7 @@ html,body{overflow-x:clip;max-width:100%}
   .price-head>*{flex:none}
 }
 
-/* info tip beside Lock */
+/* info tip */
 .info-btn,.share-btn{
   margin-left:auto;width:44px;height:44px;min-height:44px;padding:0;flex:none;
   display:grid;place-items:center;border-radius:11px;color:var(--muted);
@@ -745,7 +715,7 @@ html,body{overflow-x:clip;max-width:100%}
 .controls-row{
   display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;min-width:0;
 }
-.pin-name{font-size:clamp(1.25rem,6vw,1.55rem);line-height:1.15}
+.auth-name{font-size:clamp(1.25rem,6vw,1.55rem);line-height:1.15}
 @media(max-width:680px){
   .topbar{gap:.45rem;padding:.6rem .6rem .55rem}
   .brand-icon{width:36px;height:36px;border-radius:10px}
@@ -874,7 +844,7 @@ dialog{max-height:calc(100dvh - 2rem);overflow:auto}
   .rg-tabs button{padding:.2rem .45rem}
   .shell{padding-left:max(.6rem,env(safe-area-inset-left,0px));padding-right:max(.6rem,env(safe-area-inset-right,0px))}
 }
-@media(max-width:400px){.info-btn,.share-btn,.lock-btn{width:40px;height:40px;min-height:40px}}
+@media(max-width:400px){.info-btn,.share-btn{width:40px;height:40px;min-height:40px}}
 @media(pointer:coarse){
   .tfs button,.graph-toggle button,.small-btn,.style-chip,.mini-chip,
   .fav-chip,.pair-item,.collapse-chev,.lev-chip{min-height:44px}
@@ -950,15 +920,12 @@ dialog{max-height:calc(100dvh - 2rem);overflow:auto}
 @media (prefers-reduced-motion:reduce){.spinner{animation-duration:2.4s}.verdict-loading{animation:none}}
 
 /* ---------- v12: header icon group + equal level boxes ----------
-   Header: .lock-btn also had margin-left:auto, so two auto margins split
-   the free space (Share/Info floated center, Lock far right). Only Share
-   takes the auto margin now; Info/Lock sit beside it with the row gap.
+   Header: only Share takes the auto margin; Info sits beside it.
    Levels: the <=1180px span-2/span-3 orphan rules leaked into the mobile
    3-column grid, making Entry/SL/TP1 2/3 wide and TP2/R full width.
    All five boxes are now the same width at every size. */
 .controls-row .share-btn{margin-left:auto}
-.controls-row .info-btn,.controls-row .lock-btn{margin-left:0}
-.banner .levels{grid-template-columns:repeat(5,minmax(0,1fr));width:100%}
+.controls-row .info-btn,.controls-row .banner .levels{grid-template-columns:repeat(5,minmax(0,1fr));width:100%}
 .banner .levels>div:nth-child(n){grid-column:auto;min-width:0}
 @media(max-width:1180px){
   .banner .levels div{font-size:.88rem;padding:.5rem .45rem}
@@ -986,14 +953,13 @@ dialog.dialog-fallback::before{content:"";position:fixed;inset:0;background:rgba
 .toast.success{border-left-color:#16c784}
 
 /* ---------- v14: IQ link button + one-row compact header ----------
-   IQ link joins Share/Info/Lock as the right-hand group (IQ takes the
+   IQ link joins Share/Info as the right-hand group (IQ takes the
    auto margin). Controls stay on ONE row at 360px: pair selector flexes
    and ellipsizes, buttons compact (40px tall; 36px wide on small phones
-   so pair + star + Manual/Auto + IQ/Share/Info/Lock all fit). */
+   so pair + star + Manual/Auto + IQ/Share/Info all fit). */
 .controls-row{flex-wrap:nowrap;gap:.45rem}
 .controls-row .iq-btn{margin-left:auto}
-.controls-row .share-btn,.controls-row .info-btn,.controls-row .lock-btn{margin-left:0}
-.iq-btn{
+.controls-row .share-btn,.controls-row .info-btn,.controls-row .iq-btn{
   width:42px;height:42px;min-height:42px;padding:0;flex:none;
   display:grid;place-items:center;border-radius:11px;
   color:var(--gold);font-weight:900;font-size:.86rem;letter-spacing:.04em;
@@ -1002,8 +968,7 @@ dialog.dialog-fallback::before{content:"";position:fixed;inset:0;background:rgba
 }
 .iq-btn:hover{color:var(--gold);border-color:rgba(216,180,90,.55);background:rgba(216,180,90,.08)}
 .iq-btn:active{transform:scale(.96)}
-.controls-row .share-btn,.controls-row .info-btn,.controls-row .lock-btn{width:42px;height:42px;min-height:42px}
-.controls-row #pair-btn{min-height:42px;padding:.35rem .65rem}
+.controls-row .share-btn,.controls-row .info-btn,.controls-row .controls-row #pair-btn{min-height:42px;padding:.35rem .65rem}
 .controls-row .fav-toggle{min-height:42px;padding:.2rem .5rem}
 .controls-row .mode-toggle button{min-height:40px}
 @media(max-width:760px){
@@ -1021,20 +986,16 @@ dialog.dialog-fallback::before{content:"";position:fixed;inset:0;background:rgba
   .controls-row .mode-toggle{flex:none;padding:.12rem;gap:.12rem}
   .controls-row .mode-toggle button{min-width:36px;min-height:40px;padding:.25rem .3rem}
   .controls-row .mode-icon{width:18px;height:18px}
-  .controls-row .iq-btn,.controls-row .share-btn,.controls-row .info-btn,.controls-row .lock-btn{
-    width:36px;height:40px;min-height:40px;border-radius:10px;
-  }
-  .controls-row .iq-btn{font-size:.78rem}
-  .controls-row .share-btn svg,.controls-row .info-btn svg,.controls-row .lock-btn svg{width:17px;height:17px}
+  .controls-row .iq-btn,.controls-row .share-btn,.controls-row .info-btn,.controls-row   .controls-row .iq-btn{font-size:.78rem}
+  .controls-row .share-btn svg,.controls-row .info-btn svg{width:17px;height:17px}
   .controls-row #custom-pair{flex:1 1 4rem;min-width:0;width:auto;min-height:40px}
 }
 @media(max-width:400px){
-  .controls-row .iq-btn,.controls-row .share-btn,.controls-row .info-btn,.controls-row .lock-btn{width:36px;height:40px;min-height:40px}
-}
+  .controls-row .iq-btn,.controls-row .share-btn,.controls-row .info-btn,.controls-row }
 
 /* ---------- Firebase auth gate / admin ---------- */
 .auth-card{text-align:center}
-.auth-card .pin-icon{margin:0 auto}
+.auth-card .auth-icon{margin:0 auto}
 .auth-state{display:flex;flex-direction:column;align-items:center;gap:.7rem;margin-top:1rem}
 .auth-state .muted{margin:0}
 .gis-wrap{display:flex;align-items:center;justify-content:center;width:100%;min-height:44px}
