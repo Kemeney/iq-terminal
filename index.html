@@ -7,16 +7,16 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta name="theme-color" content="#0b0e14">
 <title>IQ Terminal</title>
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797928181828">
-<link rel="apple-touch-icon" href="favicon.svg?v=1797928181828">
-<link rel="stylesheet" href="styles.css?v=1797928181828">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797928658585">
+<link rel="apple-touch-icon" href="favicon.svg?v=1797928658585">
+<link rel="stylesheet" href="styles.css?v=1797928658585">
 </head>
 <body>
 
 <!-- PIN GATE: everything else stays hidden until unlocked -->
 <section id="pin-gate" class="pin-gate">
   <div class="pin-card">
-    <img class="pin-icon" src="favicon.svg?v=1797928181828" alt="" width="76" height="76">
+    <img class="pin-icon" src="favicon.svg?v=1797928658585" alt="" width="76" height="76">
     <h1 class="gold pin-name">IQ Terminal</h1>
     <form id="unlock-form" novalidate>
       <div class="pin-field">
@@ -47,7 +47,7 @@
 <!-- APP: hidden until PIN unlock -->
 <main id="app" class="shell hidden">
   <header class="topbar">
-    <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797928181828" alt="" width="34" height="34"><h1 class="gold title">IQ Terminal</h1></div>
+    <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797928658585" alt="" width="34" height="34"><h1 class="gold title">IQ Terminal</h1></div>
     <div class="pair-picker">
       <button type="button" id="pair-btn" aria-haspopup="listbox" aria-expanded="false" title="Choose pair"><span id="pair-btn-label">XAUUSD</span><span class="chev">▾</span></button>
       <div id="pair-panel" class="pair-panel hidden" role="listbox" aria-label="Pairs">
@@ -80,10 +80,20 @@
     <span id="session-dots" class="session-dots"></span>
   </section>
 
+  <!-- SIGNAL STYLE SELECTOR -->
+  <section class="style-bar" aria-label="Signal style">
+    <div class="style-row">
+      <span class="style-label">Signal Style</span>
+      <div id="style-chips" class="style-chips" role="group" aria-label="Signal styles"></div>
+    </div>
+    <div id="style-mini" class="style-mini" aria-label="All style verdicts"></div>
+    <p id="style-help" class="style-help"></p>
+  </section>
+
   <!-- SIGNAL BANNER AT THE TOP -->
   <section id="signal-banner" class="banner neutral" aria-live="polite">
     <div class="banner-verdict">
-      <p class="eyebrow">Entry Signal · 15m / 1h / 4h</p>
+      <p class="eyebrow" id="signal-eyebrow">Entry Signal · Initial</p>
       <div id="verdict" class="verdict">LOADING…</div>
       <div id="signal-pair" class="signal-sub"></div>
       <div class="strength"><span>Strength</span><div class="strength-bar"><i id="strength-fill"></i></div><b id="strength-val">—</b></div>
@@ -146,11 +156,11 @@
   </section>
   <section class="markets-grid">
     <article class="panel">
-      <div class="panel-head"><h2>★ Most favorite</h2><span class="muted small">live price · Entry Signal</span></div>
+      <div class="panel-head"><h2>★ Most favorite</h2><span class="muted small">live price · selected style</span></div>
       <div id="fav-rank" class="rank-list"></div>
     </article>
     <article class="panel">
-      <div class="panel-head"><h2>Most tradeable now</h2><span class="muted small">based on Entry Signal strength</span></div>
+      <div class="panel-head"><h2>Most tradeable now</h2><span class="muted small">based on selected Signal Style</span></div>
       <div id="tradeable-rank" class="rank-list"><div class="empty">Scanning markets…</div></div>
     </article>
   </section>
@@ -240,9 +250,9 @@
     <article class="panel">
       <h2>Before you send</h2>
       <ul class="rules">
-        <li>Signal needs 15m + 1h + 4h EMA21/89 agreement and normal volatility, else NO TRADE.</li>
+        <li>Pick a Signal Style above the banner: Initial, RSI, Volume Profile, Order Flow, EMA, SMC, ICT FVG, or Confluence (all styles vote). Each style says NO TRADE when its conditions are not clearly met.</li>
         <li>Levels: SL 1R, TP1 2R, TP2 4R, where R = 1h ATR(14).</li>
-        <li>MANUAL: confirm before every send. AUTO (only while open + unlocked): sends BUY/SELL for selected + favorite pairs, max 3 open, one per pair, no duplicates. Locks back to MANUAL.</li>
+        <li>MANUAL: confirm before every send. AUTO (only while open + unlocked): sends BUY/SELL from the selected Signal Style for selected + favorite pairs, max 3 open, one per pair, no duplicates. Locks back to MANUAL.</li>
         <li>Price updates every 5s, chart/signal every 30s while unlocked; locks after 5 idle minutes. SL/TP hit: AUTO auto-sends Close; MANUAL asks you to tap Close.</li>
       </ul>
       <details class="settings">
@@ -264,7 +274,7 @@
 <dialog id="auto-dialog" aria-labelledby="auto-title">
   <h2 id="auto-title">Turn on AUTO?</h2>
   <ul class="reset-list">
-    <li>Auto-sends BUY/SELL signals to your webhook while this page is open and unlocked — selected pair + favorites.</li>
+    <li>Auto-sends BUY/SELL signals from the selected Signal Style to your webhook while this page is open and unlocked — selected pair + favorites.</li>
     <li>At the selected leverage preset (IQ cap 0.25x; 0.30x/0.50x block AUTO). Max <strong>3 open</strong> sent positions, one per pair, no duplicate pair+side. NO TRADE does nothing.</li>
     <li>Stops on lock, 5-min relock, or page close. Back to MANUAL after.</li>
     <li>HTTP 200 = accepted, not filled. Verify in IQ.</li>
@@ -285,6 +295,6 @@
   </div>
 </dialog>
 
-<script src="app.js?v=1797928181828" defer></script>
+<script src="app.js?v=1797928658585" defer></script>
 </body>
 </html>

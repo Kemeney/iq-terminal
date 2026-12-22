@@ -477,3 +477,34 @@ body{
   .levels div{font-size:.92rem;padding:.45rem .55rem}
   .chart-wrap{height:55dvh;min-height:340px}
 }
+
+/* ---------- Signal Style selector ---------- */
+.style-bar{
+  background:var(--panel);border:1px solid var(--line);border-radius:14px;
+  padding:.65rem .85rem;display:flex;flex-direction:column;gap:.5rem;
+}
+.style-row{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap}
+.style-label{font-size:.72rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--gold);flex:none}
+.style-chips{display:flex;flex-wrap:wrap;gap:.4rem}
+.style-chip{
+  min-height:36px;padding:.35rem .8rem;font-weight:700;font-size:.86rem;
+  background:#0a0e15;border:1px solid var(--line2);border-radius:999px;color:var(--muted);
+}
+.style-chip:hover{color:var(--text);border-color:#3a4a63}
+.style-chip.active{background:var(--gold);border-color:var(--gold);color:#141005}
+.style-mini{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center}
+.mini-label{font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);margin-right:.15rem}
+.mini-chip{
+  min-height:30px;padding:.2rem .6rem;font-size:.78rem;font-weight:600;
+  background:rgba(10,14,21,.55);border:1px solid var(--line2);border-radius:999px;color:var(--muted);
+}
+.mini-chip b{font-weight:900}
+.mini-chip.buy{color:var(--green);border-color:rgba(22,199,132,.45)}
+.mini-chip.sell{color:var(--red);border-color:rgba(246,70,93,.45)}
+.mini-chip.active{box-shadow:0 0 0 1.5px var(--gold) inset;color:var(--text)}
+.mini-chip.buy.active{color:var(--green)} .mini-chip.sell.active{color:var(--red)}
+.style-help{margin:0;font-size:.78rem;color:var(--faint);line-height:1.45}
+@media(max-width:680px){
+  .style-chip{min-height:34px;padding:.3rem .65rem;font-size:.82rem}
+  .style-help{font-size:.74rem}
+}

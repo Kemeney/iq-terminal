@@ -1,7 +1,7 @@
 "use strict";
 const $ = (s) => document.querySelector(s);
 /* Same localStorage keys as the previous version, so an existing PIN/webhook on a device carries over. */
-const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes" };
+const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style" };
 const BLOCKED = new Set(["GBPUSD", "USDJPY"]); // data-only on IQ, never send
 const TF_MS = { "1m": 60e3, "5m": 300e3, "15m": 900e3, "1h": 3600e3, "4h": 14400e3, "1d": 86400e3, "1w": 604800e3 };
 
@@ -47,7 +47,7 @@ let unlocked = false;
 let relockTimer = null, refreshTimer = null, lastActivity = 0;
 let chartTF = "15m";
 let chartCandles = [], hoverIdx = -1;
-let signal = { verdict: "NO TRADE", pair: "", entry: null, R: null, side: null };
+let signal = { verdict: "NO TRADE", pair: "", entry: null, R: null, side: null, style: "initial", zones: [], extraLines: [] };
 let pendingPayload = null, pendingMsgSel = "#send-message", pendingAction = null;
 let mode = "MANUAL";               // always starts MANUAL; AUTO never persists across lock/reload
 let priceMap = {};                 // pair -> last known live price
@@ -129,7 +129,7 @@ function showApp() {
   unlocked = true;
   $("#pin-gate").classList.add("hidden");
   $("#app").classList.remove("hidden");
-  armRelock(); syncPairBtn(); renderWebhook(); renderPreview(); renderMode(); renderFavorites(); renderPositions();
+  armRelock(); syncPairBtn(); renderWebhook(); renderPreview(); renderMode(); renderStyleBar(); renderFavorites(); renderPositions();
   loadAll();
   clearInterval(refreshTimer);
   refreshTimer = setInterval(() => { if (unlocked && !document.hidden) loadAll(); }, 30000);
@@ -142,7 +142,8 @@ function lock() {
   unlocked = false;
   mode = "MANUAL"; renderMode();   // AUTO always stops on lock
   clearInterval(refreshTimer); clearInterval(priceTimer); clearInterval(clockTimer); clearTimeout(relockTimer);
-  chartCandles = []; signal = { verdict: "NO TRADE", pair: "", entry: null, R: null, side: null };
+  chartCandles = []; signal = { verdict: "NO TRADE", pair: "", entry: null, R: null, side: null, style: selectedStyle, zones: [], extraLines: [] };
+  styleResults = {}; stylePair = ""; lastSignalData = null;
   $("#app").classList.add("hidden");          // hide signal, chart, webhook — everything
   $("#pin-gate").classList.remove("hidden");
   $("#pin").value = ""; $("#pin-confirm").value = ""; renderPinGate();
@@ -315,51 +316,558 @@ function tfTrend(candles) {
   else if (a < b && price < a) dir = "down";
   return { dir, price, e21: a, e89: b };
 }
-function computeSignal(pair, byTF) {
-  const reasons = [];
-  const trends = {};
+/* ---------- Signal Styles ----------
+   8 styles share the same 15m/1h/4h candles (+ order book for Order Flow /
+   Confluence). Every style returns BUY / SELL / NO TRADE with reason chips
+   and strength; levels are always Entry, SL 1R, TP1 2R, TP2 4R with
+   R = 1h ATR(14), so risk stays consistent whichever style is selected.
+   Honest NO TRADE whenever a style's conditions are not clearly met. */
+const SIGNAL_STYLES = [
+  { id: "initial", label: "Initial", short: "Initial",
+    help: "Initial: EMA21/89 trend must agree on 15m + 1h + 4h, 1h ATR volatility normal, price not overextended." },
+  { id: "rsi", label: "RSI", short: "RSI",
+    help: "RSI(14) on 15m/1h/4h: 55–70 rising = buy bias, 30–45 falling = sell bias, reversal when RSI crosses back from <30 / >70. No chasing ≥75 / ≤25. Needs 2 timeframes agreeing, none opposite." },
+  { id: "vp", label: "Volume Profile", short: "VP",
+    help: "Volume Profile (1h, ~200 candles): buy above POC holding value area, sell below POC; breakout past VAH/VAL is stronger; near POC = chop, NO TRADE." },
+  { id: "flow", label: "Order Flow", short: "Flow",
+    help: "Order Flow: Hyperliquid order-book snapshot (not trade tape). Bid depth ≥60% within 0.5% of mid = buy, ≤40% = sell, else NO TRADE. Wide spread blocks." },
+  { id: "ema", label: "EMA", short: "EMA",
+    help: "EMA stack 9/21/50/200 on 1h + 4h: price above a rising stack = buy, below a falling stack = sell, mixed = NO TRADE." },
+  { id: "smc", label: "SMC", short: "SMC",
+    help: "SMC: market structure (BOS/CHoCH), liquidity sweep + reclaim, nearest order block on 15m/1h. No structure break or sweep = NO TRADE." },
+  { id: "fvg", label: "ICT FVG", short: "FVG",
+    help: "ICT FVG: unfilled fair value gap (3-candle imbalance) on 15m/1h; buy the retrace into a bullish gap in an uptrend, sell into a bearish gap. No nearby gap = NO TRADE." },
+  { id: "confluence", label: "Confluence", short: "Confluence",
+    help: "Confluence: all 7 styles vote (weighted by strength). Needs ≥4 agreeing one way and at most 1 strong opposite, else NO TRADE." },
+];
+const STYLE_IDS = SIGNAL_STYLES.map((s) => s.id);
+function styleLabel(id) {
+  const s = SIGNAL_STYLES.find((x) => x.id === id);
+  return s ? s.label : (id === "MANUAL" ? "Manual" : id || "Initial");
+}
+let selectedStyle = STYLE_IDS.includes(localStorage.getItem(LS.style)) ? localStorage.getItem(LS.style) : "initial";
+let styleResults = {};        // styleId -> finalized signal for stylePair
+let stylePair = "";
+let lastSignalData = null;    // {pair, byTF, label} cached for instant style switch
+const bookCache = {};         // pair -> {book, at}
+function styleNeedsBook(id) { return id === "flow" || id === "confluence"; }
+
+function atrOf(candles) {
+  const a = atrSeries(candles);
+  return a[a.length - 1];
+}
+function finalizeSignal(pair, byTF, styleId, raw) {
+  const h1 = byTF["1h"];
+  const price = h1[h1.length - 1].c;
+  const R = atrOf(h1);
+  const side = raw.side || null;
+  const dir = side === "LONG" ? 1 : -1;
+  const levels = side && R > 0
+    ? { sl: price - dir * R, tp1: price + dir * 2 * R, tp2: price + dir * 4 * R, R } : null;
+  return { verdict: side ? (side === "LONG" ? "BUY" : "SELL") : "NO TRADE", side, pair,
+    style: styleId, entry: price, R, reasons: raw.reasons || [], why: raw.why || "",
+    strength: Math.max(0, Math.min(100, Math.round(raw.strength || 0))), levels,
+    zones: raw.zones || [], extraLines: raw.extraLines || [] };
+}
+function chip(text, cls = "", title = "") { return { text, cls, title }; }
+function dirChip(label, dir, title = "") {
+  return chip(`${label} ${dir === "up" ? "▲ UP" : dir === "down" ? "▼ DOWN" : "◆ —"}`,
+    dir === "up" ? "up" : dir === "down" ? "down" : "", title);
+}
+
+/* 1) Initial — existing EMA21/89 agreement + vol gate + overextension */
+function initialRaw(byTF) {
+  const reasons = [], trends = {};
   for (const tf of ["15m", "1h", "4h"]) {
     trends[tf] = tfTrend(byTF[tf]);
     const t = trends[tf];
-    reasons.push({ text: `${tf} ${t.dir === "up" ? "▲" : t.dir === "down" ? "▼" : "◆"} ${t.dir.toUpperCase()}`,
-      title: `${tf}: EMA21 ${t.e21 > t.e89 ? ">" : "<"} EMA89 · price ${t.price > t.e21 ? "above" : "below"} EMA21`,
-      cls: t.dir === "up" ? "up" : t.dir === "down" ? "down" : "" });
+    reasons.push(dirChip(tf, t.dir,
+      `${tf}: EMA21 ${t.e21 > t.e89 ? ">" : "<"} EMA89 · price ${t.price > t.e21 ? "above" : "below"} EMA21`));
   }
-  /* Volatility gate on 1h ATR% vs its recent median */
   const h1 = byTF["1h"], atrs = atrSeries(h1);
   const lastAtr = atrs[atrs.length - 1], price = h1[h1.length - 1].c;
   const atrPct = (lastAtr / price) * 100;
-  const hist = atrs.slice(-60).filter((x, i) => x != null).map((x, i, arr) => (x / price) * 100);
+  const hist = atrs.slice(-60).filter((x) => x != null).map((x) => (x / price) * 100);
   const med = median(hist), ratio = med ? atrPct / med : 1;
   const volOk = ratio <= 1.8 && ratio >= 0.4;
-  reasons.push({ text: `Vol ${volOk ? "NORMAL" : "ABNORMAL"} · ${ratio.toFixed(2)}×`,
-    title: `Volatility: 1h ATR ${atrPct.toFixed(3)}% (${ratio.toFixed(2)}× median)`,
-    cls: volOk ? "" : "down" });
-
+  reasons.push(chip(`Vol ${volOk ? "NORMAL" : "ABNORMAL"} · ${ratio.toFixed(2)}×`,
+    volOk ? "" : "down", `Volatility: 1h ATR ${atrPct.toFixed(3)}% (${ratio.toFixed(2)}× median)`));
   const dirs = ["15m", "1h", "4h"].map((tf) => trends[tf].dir);
-  let verdict = "NO TRADE", side = null, why = "";
-  if (!volOk) why = "Volatility abnormal — Entry Signal gate blocks entries.";
-  else if (dirs.every((d) => d === "up")) { verdict = "BUY"; side = "LONG"; }
-  else if (dirs.every((d) => d === "down")) { verdict = "SELL"; side = "SHORT"; }
+  let side = null, why = "";
+  if (!volOk) why = "Volatility abnormal — Initial gate blocks entries.";
+  else if (dirs.every((d) => d === "up")) side = "LONG";
+  else if (dirs.every((d) => d === "down")) side = "SHORT";
   else why = "Timeframes disagree — no A+ setup, wait for alignment.";
-
-  /* Overextension guard: don't chase price far from 1h EMA21 */
   if (side && lastAtr > 0) {
     const ext = Math.abs(price - trends["1h"].e21) / lastAtr;
     if (ext > 2.5) {
-      reasons.push({ text: `Extension ${ext.toFixed(1)}× ATR · TOO FAR`, title: "Price too far from 1h EMA21 — do not chase", cls: "down" });
-      verdict = "NO TRADE"; side = null; why = "Trend agrees but price is overextended — wait for a pullback toward EMA21.";
+      reasons.push(chip(`Extension ${ext.toFixed(1)}× ATR · TOO FAR`, "down", "Price too far from 1h EMA21 — do not chase"));
+      side = null; why = "Trend agrees but price is overextended — wait for a pullback toward EMA21.";
     }
   }
-  const agree = side ? dirs.filter((d) => d === (side === "LONG" ? "up" : "down")).length
+  const agree = side ? 3
     : Math.max(dirs.filter((d) => d === "up").length, dirs.filter((d) => d === "down").length);
-  const strength = Math.round(((agree / 3) * 0.8 + (volOk ? 0.2 : 0)) * 100);
-  const dir = side === "LONG" ? 1 : -1;
-  const levels = side && lastAtr > 0 ? { sl: price - dir * lastAtr, tp1: price + dir * 2 * lastAtr, tp2: price + dir * 4 * lastAtr, R: lastAtr } : null;
-  return { verdict, side, pair, entry: price, R: lastAtr, reasons, why, strength, levels };
+  const strength = ((agree / 3) * 0.8 + (volOk ? 0.2 : 0)) * 100;
+  return { side, reasons, why, strength };
 }
+
+/* 2) RSI */
+function rsiSeries(closes, period = 14) {
+  const out = new Array(closes.length).fill(null);
+  if (closes.length <= period) return out;
+  let gain = 0, loss = 0;
+  for (let i = 1; i <= period; i++) {
+    const d = closes[i] - closes[i - 1];
+    if (d > 0) gain += d; else loss -= d;
+  }
+  gain /= period; loss /= period;
+  out[period] = loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
+  for (let i = period + 1; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    gain = (gain * (period - 1) + Math.max(d, 0)) / period;
+    loss = (loss * (period - 1) + Math.max(-d, 0)) / period;
+    out[i] = loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
+  }
+  return out;
+}
+function rsiVote(candles) {
+  const r = rsiSeries(candles.map((c) => c.c));
+  const vals = r.filter((v) => v != null);
+  if (vals.length < 6) return { vote: null, rsi: null, note: "not enough data" };
+  const now = vals[vals.length - 1], prev = vals[vals.length - 2], prev3 = vals[vals.length - 4];
+  const recent = vals.slice(-7, -1);
+  const wasOversold = Math.min(...recent) < 30, wasOverbought = Math.max(...recent) > 70;
+  const rising = now > prev3, falling = now < prev3;
+  if (wasOversold && now > 32 && now > prev) return { vote: "up", rsi: now, note: "reversal up from oversold" };
+  if (wasOverbought && now < 68 && now < prev) return { vote: "down", rsi: now, note: "reversal down from overbought" };
+  if (now >= 75) return { vote: null, rsi: now, note: "overbought — no buy" };
+  if (now <= 25) return { vote: null, rsi: now, note: "oversold — no sell" };
+  if (now >= 55 && now <= 70 && rising) return { vote: "up", rsi: now, note: "bullish momentum" };
+  if (now >= 30 && now <= 45 && falling) return { vote: "down", rsi: now, note: "bearish momentum" };
+  return { vote: null, rsi: now, note: "neutral" };
+}
+function rsiRaw(byTF) {
+  const reasons = [], votes = [];
+  for (const tf of ["15m", "1h", "4h"]) {
+    const v = rsiVote(byTF[tf]);
+    votes.push(v.vote);
+    reasons.push(chip(`${tf} RSI ${v.rsi == null ? "—" : v.rsi.toFixed(0)}${v.vote === "up" ? " ▲" : v.vote === "down" ? " ▼" : ""}`,
+      v.vote === "up" ? "up" : v.vote === "down" ? "down" : "", `${tf}: ${v.note}`));
+  }
+  const up = votes.filter((v) => v === "up").length, down = votes.filter((v) => v === "down").length;
+  let side = null, why = "";
+  if (up >= 2 && down === 0) side = "LONG";
+  else if (down >= 2 && up === 0) side = "SHORT";
+  else why = up && down ? "RSI timeframes conflict — NO TRADE."
+    : "RSI needs 2 timeframes agreeing (momentum or reversal) — not yet.";
+  const agree = Math.max(up, down);
+  return { side, reasons, why, strength: agree >= 3 ? 90 : agree === 2 ? 70 : agree === 1 ? 40 : 15 };
+}
+
+/* 3) Volume Profile */
+function volumeProfile(candles, bins = 40) {
+  const data = candles.slice(-200);
+  let lo = Infinity, hi = -Infinity;
+  for (const c of data) { lo = Math.min(lo, c.l); hi = Math.max(hi, c.h); }
+  if (!(hi > lo)) return null;
+  const width = (hi - lo) / bins, vol = new Array(bins).fill(0);
+  for (const c of data) {
+    const from = Math.max(0, Math.floor((c.l - lo) / width));
+    const to = Math.min(bins - 1, Math.floor((c.h - lo) / width));
+    const span = Math.max(c.h - c.l, width);
+    for (let b = from; b <= to; b++) {
+      const overlap = Math.min(c.h, lo + (b + 1) * width) - Math.max(c.l, lo + b * width);
+      vol[b] += (c.v || 0) * Math.max(overlap, 0) / span;
+    }
+  }
+  const total = vol.reduce((a, v) => a + v, 0);
+  if (!total) return null;
+  let pocBin = 0;
+  vol.forEach((v, i) => { if (v > vol[pocBin]) pocBin = i; });
+  let vaLo = pocBin, vaHi = pocBin, vaVol = vol[pocBin];
+  while (vaVol < total * 0.7 && (vaLo > 0 || vaHi < bins - 1)) {
+    const below = vaLo > 0 ? vol[vaLo - 1] : -1;
+    const above = vaHi < bins - 1 ? vol[vaHi + 1] : -1;
+    if (above >= below) { vaHi++; vaVol += vol[vaHi]; } else { vaLo--; vaVol += vol[vaLo]; }
+  }
+  return { poc: lo + (pocBin + 0.5) * width, vah: lo + (vaHi + 1) * width, val: lo + vaLo * width };
+}
+function vpRaw(byTF) {
+  const h1 = byTF["1h"], vp = volumeProfile(h1);
+  const price = h1[h1.length - 1].c, atr = atrOf(h1) || price * 0.001;
+  if (!vp) return { side: null, reasons: [chip("VP unavailable", "down")], why: "Not enough volume data.", strength: 0 };
+  const reasons = [
+    chip(`POC ${fmt(vp.poc)}`, "", "Point of control — highest-volume price (1h)"),
+    chip(`VAH ${fmt(vp.vah)}`, "", "Value area high (70% of volume)"),
+    chip(`VAL ${fmt(vp.val)}`, "", "Value area low (70% of volume)"),
+  ];
+  const extraLines = [
+    { label: "POC", price: vp.poc, color: "#d8b45a" },
+    { label: "VAH", price: vp.vah, color: "#4c8dff", dash: [6, 4] },
+    { label: "VAL", price: vp.val, color: "#4c8dff", dash: [6, 4] },
+  ];
+  const zones = [{ lo: vp.val, hi: vp.vah, label: "Value area", fill: "rgba(76,141,255,.07)" }];
+  const closes = h1.slice(-3).map((c) => c.c);
+  const distPoc = (price - vp.poc) / atr;
+  let side = null, why = "", strength = 30;
+  if (Math.abs(price - vp.poc) <= 0.25 * atr) {
+    why = "Price at POC — chop zone, NO TRADE until it accepts above/below.";
+    reasons.push(chip("At POC · CHOP", "down"));
+  } else if (price > vp.poc && closes.filter((c) => c > vp.poc).length >= 2) {
+    side = "LONG";
+    const breakout = price > vp.vah;
+    strength = breakout ? 85 : 65;
+    reasons.push(chip(breakout ? "Above VAH · BREAKOUT ▲" : "Above POC ▲", "up",
+      `Price ${distPoc.toFixed(1)}× ATR above POC, holding value area`));
+  } else if (price < vp.poc && closes.filter((c) => c < vp.poc).length >= 2) {
+    side = "SHORT";
+    const breakout = price < vp.val;
+    strength = breakout ? 85 : 65;
+    reasons.push(chip(breakout ? "Below VAL · BREAKDOWN ▼" : "Below POC ▼", "down",
+      `Price ${Math.abs(distPoc).toFixed(1)}× ATR below POC`));
+  } else {
+    why = "Price crossing POC without acceptance — wait for 2 closes holding one side.";
+    reasons.push(chip("No acceptance yet", ""));
+  }
+  return { side, reasons, why, strength, extraLines, zones };
+}
+
+/* 4) Order Flow (Hyperliquid l2Book snapshot) */
+function parseBook(d) {
+  if (!d || !Array.isArray(d.levels) || d.levels.length < 2) return null;
+  const side = (arr) => (arr || []).map((l) => ({ px: +l.px, sz: +l.sz })).filter((l) => l.px > 0 && l.sz > 0);
+  const bids = side(d.levels[0]), asks = side(d.levels[1]);
+  return bids.length && asks.length ? { bids, asks, time: d.time || Date.now() } : null;
+}
+function orderFlowStats(book) {
+  if (!book) return null;
+  const bestBid = Math.max(...book.bids.map((l) => l.px));
+  const bestAsk = Math.min(...book.asks.map((l) => l.px));
+  const mid = (bestBid + bestAsk) / 2;
+  const spreadPct = ((bestAsk - bestBid) / mid) * 100;
+  const band = mid * 0.005;
+  const depth = (arr, keep) => arr.filter(keep).reduce((a, l) => a + l.px * l.sz, 0);
+  const bidDepth = depth(book.bids, (l) => l.px >= mid - band);
+  const askDepth = depth(book.asks, (l) => l.px <= mid + band);
+  const total = bidDepth + askDepth;
+  const wall = (arr, keep) => arr.filter(keep).reduce((a, l) => (l.px * l.sz > (a ? a.px * a.sz : 0) ? l : a), null);
+  return { mid, spreadPct, bidDepth, askDepth,
+    bidShare: total ? (bidDepth / total) * 100 : 50,
+    bidWall: wall(book.bids, (l) => l.px >= mid - band),
+    askWall: wall(book.asks, (l) => l.px <= mid + band) };
+}
+function flowRaw(byTF, book) {
+  const st = orderFlowStats(book);
+  if (!st) return { side: null, reasons: [chip("Order book unavailable", "down")],
+    why: "Order book unavailable for this pair — NO TRADE in Order Flow style.", strength: 0 };
+  const wallTxt = (w, label) => w ? `${label} wall ${fmt(w.px)} ($${Math.round(w.px * w.sz / 1000)}k)` : "";
+  const reasons = [
+    chip(`Bids ${st.bidShare.toFixed(0)}%`, st.bidShare >= 60 ? "up" : "", "Bid depth share within 0.5% of mid"),
+    chip(`Asks ${(100 - st.bidShare).toFixed(0)}%`, st.bidShare <= 40 ? "down" : "", "Ask depth share within 0.5% of mid"),
+    chip(`Spread ${st.spreadPct.toFixed(3)}%`, st.spreadPct > 0.15 ? "down" : ""),
+    chip(wallTxt(st.bidShare >= 50 ? st.bidWall : st.askWall, st.bidShare >= 50 ? "Bid" : "Ask") || "No wall", "",
+      "Largest single level near mid · book snapshot, not trade tape"),
+  ];
+  let side = null, why = "";
+  if (st.spreadPct > 0.15) why = "Spread too wide — book too thin to trust, NO TRADE.";
+  else if (st.bidShare >= 60) side = "LONG";
+  else if (st.bidShare <= 40) side = "SHORT";
+  else why = "Book balanced (40–60%) — no order-flow edge, NO TRADE.";
+  const strength = Math.min(100, Math.round(Math.abs(st.bidShare - 50) * 2.5));
+  return { side, reasons, why, strength };
+}
+async function fetchOrderBook(pair, maxAgeMs = 60000) {
+  const cached = bookCache[pair];
+  if (cached && Date.now() - cached.at < maxAgeMs) return cached.book;
+  const feed = feedFor(pair);
+  if (!feed) { bookCache[pair] = { book: null, at: Date.now() }; return null; }
+  try {
+    const res = await fetch("https://api.hyperliquid.xyz/info", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "l2Book", coin: feed.coin }),
+    });
+    const book = res.ok ? parseBook(await res.json()) : null;
+    bookCache[pair] = { book, at: Date.now() };
+    return book;
+  } catch {
+    bookCache[pair] = { book: null, at: Date.now() };
+    return null;
+  }
+}
+
+/* 5) EMA stack */
+function emaStack(candles) {
+  const closes = candles.map((c) => c.c), i = closes.length - 1, price = closes[i];
+  const e = {};
+  for (const p of [9, 21, 50, 200]) e[p] = ema(closes, p)[i];
+  let dir = "mixed";
+  if (e[9] > e[21] && e[21] > e[50] && price > e[9] && (e[200] == null || price > e[200])) dir = "up";
+  else if (e[9] < e[21] && e[21] < e[50] && price < e[9] && (e[200] == null || price < e[200])) dir = "down";
+  const full = e[200] != null && ((dir === "up" && e[50] > e[200]) || (dir === "down" && e[50] < e[200]));
+  return { dir, price, e, full };
+}
+function emaRaw(byTF) {
+  const reasons = [], stacks = {};
+  for (const tf of ["1h", "4h"]) {
+    stacks[tf] = emaStack(byTF[tf]);
+    const s = stacks[tf];
+    reasons.push(dirChip(`${tf} stack`, s.dir,
+      `${tf}: EMA9 ${fmt(s.e[9])} · 21 ${fmt(s.e[21])} · 50 ${fmt(s.e[50])} · 200 ${s.e[200] == null ? "—" : fmt(s.e[200])}`));
+  }
+  let side = null, why = "";
+  if (stacks["1h"].dir === "up" && stacks["4h"].dir === "up") side = "LONG";
+  else if (stacks["1h"].dir === "down" && stacks["4h"].dir === "down") side = "SHORT";
+  else why = "EMA stacks mixed or disagree (1h vs 4h) — NO TRADE.";
+  const strength = side ? (stacks["1h"].full && stacks["4h"].full ? 90 : 75)
+    : (stacks["1h"].dir !== "mixed" || stacks["4h"].dir !== "mixed" ? 45 : 20);
+  return { side, reasons, why, strength };
+}
+
+/* 6) SMC: structure, BOS/CHoCH, liquidity sweep, order block */
+function swingPoints(candles, wing = 2) {
+  const highs = [], lows = [];
+  for (let i = wing; i < candles.length - wing; i++) {
+    let isHigh = true, isLow = true;
+    for (let j = 1; j <= wing; j++) {
+      if (candles[i].h <= candles[i - j].h || candles[i].h < candles[i + j].h) isHigh = false;
+      if (candles[i].l >= candles[i - j].l || candles[i].l > candles[i + j].l) isLow = false;
+    }
+    if (isHigh) highs.push({ i, price: candles[i].h });
+    if (isLow) lows.push({ i, price: candles[i].l });
+  }
+  return { highs, lows };
+}
+function smcTF(candles) {
+  const n = candles.length, price = candles[n - 1].c, atr = atrOf(candles) || price * 0.001;
+  const { highs, lows } = swingPoints(candles);
+  const lastSH = highs[highs.length - 1], lastSL = lows[lows.length - 1];
+  let structure = "range";
+  if (highs.length >= 2 && lows.length >= 2) {
+    const hh = highs[highs.length - 1].price > highs[highs.length - 2].price;
+    const hl = lows[lows.length - 1].price > lows[lows.length - 2].price;
+    const lh = highs[highs.length - 1].price < highs[highs.length - 2].price;
+    const ll = lows[lows.length - 1].price < lows[lows.length - 2].price;
+    if (hh && hl) structure = "HH/HL bullish";
+    else if (lh && ll) structure = "LH/LL bearish";
+  }
+  /* BOS: price holding beyond the latest swing, crossed within the last 40 candles */
+  const crossed = (swing, above) => swing && candles.slice(Math.max(swing.i, n - 40))
+    .some((c) => above ? c.c <= swing.price : c.c >= swing.price);
+  const bosUp = Boolean(lastSH && price > lastSH.price && crossed(lastSH, true));
+  const bosDown = Boolean(lastSL && price < lastSL.price && crossed(lastSL, false));
+  /* Liquidity sweep: wick through a prior swing, close back inside (last 5 candles) */
+  let sweepUp = false, sweepDown = false;
+  for (let j = Math.max(3, n - 5); j < n; j++) {
+    const c = candles[j];
+    const poolLow = [...lows].reverse().find((s) => s.i < j - 1);
+    const poolHigh = [...highs].reverse().find((s) => s.i < j - 1);
+    if (poolLow && c.l < poolLow.price && c.c > poolLow.price) sweepUp = true;
+    if (poolHigh && c.h > poolHigh.price && c.c < poolHigh.price) sweepDown = true;
+  }
+  /* Order block: last opposite candle before a displacement move */
+  function orderBlock(dirSign) {
+    for (let j = n - 2; j >= Math.max(1, n - 60); j--) {
+      const c = candles[j], body = Math.abs(c.c - c.o);
+      if (body > 1.1 * atr && Math.sign(c.c - c.o) === dirSign) {
+        const ob = candles[j - 1];
+        if (Math.sign(ob.c - ob.o) === -dirSign || ob.c === ob.o) return { lo: ob.l, hi: ob.h, i: j - 1 };
+      }
+    }
+    return null;
+  }
+  let dir = null, event = "";
+  if ((bosUp || sweepUp) && !(bosDown || sweepDown)) { dir = "up"; event = bosUp ? "BOS up" : "sweep lows + reclaim"; }
+  else if ((bosDown || sweepDown) && !(bosUp || sweepUp)) { dir = "down"; event = bosDown ? "BOS down" : "sweep highs + reject"; }
+  const ob = dir ? orderBlock(dir === "up" ? 1 : -1) : null;
+  const nearOB = Boolean(ob && price >= ob.lo - 0.5 * atr && price <= ob.hi + 1 * atr);
+  return { dir, event, structure, lastSH, lastSL, ob, nearOB, price, atr };
+}
+function smcRaw(byTF) {
+  const reasons = [], res = {};
+  for (const tf of ["15m", "1h"]) {
+    res[tf] = smcTF(byTF[tf]);
+    const r = res[tf];
+    reasons.push(chip(`${tf} ${r.event || r.structure}`,
+      r.dir === "up" ? "up" : r.dir === "down" ? "down" : "",
+      `${tf}: structure ${r.structure}${r.lastSH ? ` · swing high ${fmt(r.lastSH.price)}` : ""}${r.lastSL ? ` · swing low ${fmt(r.lastSL.price)}` : ""}`));
+  }
+  const ups = ["15m", "1h"].filter((tf) => res[tf].dir === "up");
+  const downs = ["15m", "1h"].filter((tf) => res[tf].dir === "down");
+  let side = null, why = "", zones = [];
+  const pick = ups.length && !downs.length ? ups : downs.length && !ups.length ? downs : null;
+  if (pick) {
+    side = pick === ups ? "LONG" : "SHORT";
+    const withOB = pick.map((tf) => res[tf]).find((r) => r.ob);
+    if (withOB) {
+      zones = [{ lo: withOB.ob.lo, hi: withOB.ob.hi, label: side === "LONG" ? "Bullish OB" : "Bearish OB",
+        fill: side === "LONG" ? "rgba(22,199,132,.13)" : "rgba(246,70,93,.13)" }];
+      reasons.push(chip(`OB ${fmt(withOB.ob.lo)}–${fmt(withOB.ob.hi)}${withOB.nearOB ? " · price at OB" : ""}`,
+        side === "LONG" ? "up" : "down", "Order block: last opposite candle before displacement"));
+    }
+  } else {
+    why = ups.length && downs.length ? "SMC signals conflict (15m vs 1h) — NO TRADE."
+      : "No BOS/CHoCH or liquidity sweep yet — NO TRADE.";
+  }
+  const strength = side ? Math.min(95, 55 + pick.length * 15 + (zones.length && pick.some((tf) => res[tf].nearOB) ? 10 : 0)) : 25;
+  return { side, reasons, why, strength, zones };
+}
+
+/* 7) ICT FVG */
+function findFVGs(candles) {
+  const gaps = [], atr = atrOf(candles) || candles[candles.length - 1].c * 0.001;
+  for (let i = 2; i < candles.length; i++) {
+    const a = candles[i - 2], mid = candles[i - 1], c = candles[i];
+    const disp = Math.abs(mid.c - mid.o) / atr;
+    if (c.l > a.h && mid.c > mid.o) gaps.push({ dir: "up", lo: a.h, hi: c.l, i, disp });
+    if (c.h < a.l && mid.c < mid.o) gaps.push({ dir: "down", lo: c.h, hi: a.l, i, disp });
+  }
+  return gaps.map((g) => {
+    const after = candles.slice(g.i + 1);
+    const filled = g.dir === "up"
+      ? after.some((c) => c.l <= g.lo)
+      : after.some((c) => c.h >= g.hi);
+    return { ...g, filled };
+  }).filter((g) => !g.filled);
+}
+function fvgRaw(byTF) {
+  const reasons = [], candidates = [];
+  for (const tf of ["15m", "1h"]) {
+    const candles = byTF[tf], price = candles[candles.length - 1].c;
+    const atr = atrOf(candles) || price * 0.001;
+    const trend = tfTrend(candles).dir;
+    for (const g of findFVGs(candles.slice(-90))) {
+      /* price retracing into / just at the gap, in trend direction */
+      const inGap = price >= g.lo && price <= g.hi;
+      const nearGap = g.dir === "up"
+        ? price > g.hi && price - g.hi <= 1.5 * atr
+        : price < g.lo && g.lo - price <= 1.5 * atr;
+      const context = g.dir === "up" ? trend !== "down" : trend !== "up";
+      if ((inGap || nearGap) && context) {
+        candidates.push({ ...g, tf, inGap, dist: inGap ? 0 : Math.abs(price - (g.dir === "up" ? g.hi : g.lo)) / atr });
+      }
+    }
+  }
+  candidates.sort((a, b) => a.dist - b.dist || b.disp - a.disp);
+  const best = candidates[0];
+  const opposite = best && candidates.find((g) => g.dir !== best.dir && g.dist <= 0.5);
+  let side = null, why = "", zones = [];
+  if (best && !opposite) {
+    side = best.dir === "up" ? "LONG" : "SHORT";
+    zones = [{ lo: best.lo, hi: best.hi, label: `${best.tf} ${best.dir === "up" ? "Bullish" : "Bearish"} FVG`,
+      fill: best.dir === "up" ? "rgba(22,199,132,.15)" : "rgba(246,70,93,.15)" }];
+    reasons.push(chip(`${best.tf} ${best.dir === "up" ? "bullish" : "bearish"} FVG ${fmt(best.lo)}–${fmt(best.hi)}`,
+      best.dir === "up" ? "up" : "down",
+      `Unfilled fair value gap · displacement ${best.disp.toFixed(1)}× ATR · price ${best.inGap ? "inside gap" : "retracing to gap"}`));
+  } else if (best && opposite) {
+    why = "Bullish and bearish FVGs both nearby — conflict, NO TRADE.";
+    reasons.push(chip("FVG conflict", "down"));
+  } else {
+    why = "No nearby unfilled FVG in trend direction — NO TRADE.";
+    reasons.push(chip("No nearby FVG", ""));
+  }
+  const strength = side ? Math.min(95, 60 + Math.round(best.disp * 10) + (best.inGap ? 10 : 0)) : 20;
+  return { side, reasons, why, strength, zones };
+}
+
+/* 8) Confluence vote */
+function confluenceRaw(results) {
+  const ids = STYLE_IDS.filter((id) => id !== "confluence");
+  const reasons = ids.map((id) => {
+    const r = results[id];
+    return chip(`${SIGNAL_STYLES.find((s) => s.id === id).short} ${r.verdict === "NO TRADE" ? "NO" : r.verdict}`,
+      r.verdict === "BUY" ? "up" : r.verdict === "SELL" ? "down" : "",
+      `${styleLabel(id)}: ${r.verdict} · strength ${r.strength}%`);
+  });
+  const buys = ids.filter((id) => results[id].side === "LONG");
+  const sells = ids.filter((id) => results[id].side === "SHORT");
+  const strongOpp = (list) => list.filter((id) => results[id].strength >= 70).length;
+  const weight = (list) => list.reduce((a, id) => a + results[id].strength / 100, 0);
+  let side = null, why = "";
+  if (buys.length >= 4 && strongOpp(sells) <= 1 && weight(buys) > weight(sells)) side = "LONG";
+  else if (sells.length >= 4 && strongOpp(buys) <= 1 && weight(sells) > weight(buys)) side = "SHORT";
+  else why = `Vote ${buys.length} BUY / ${sells.length} SELL of 7 — needs ≥4 agreeing, max 1 strong opposite. NO TRADE.`;
+  reasons.push(chip(`Vote ${buys.length}▲ / ${sells.length}▼ of 7`, side ? (side === "LONG" ? "up" : "down") : ""));
+  const agree = Math.max(buys.length, sells.length);
+  const strength = side ? Math.min(98, 50 + agree * 7) : Math.round((agree / 7) * 60);
+  /* carry zones/lines from agreeing styles so the chart still shows context */
+  const zones = [], extraLines = [];
+  if (side) {
+    for (const id of side === "LONG" ? buys : sells) {
+      zones.push(...(results[id].zones || []));
+      extraLines.push(...(results[id].extraLines || []));
+    }
+  }
+  return { side, reasons, why, strength, zones: zones.slice(0, 3), extraLines };
+}
+
+function rawForStyle(styleId, byTF, book, results) {
+  switch (styleId) {
+    case "rsi": return rsiRaw(byTF);
+    case "vp": return vpRaw(byTF);
+    case "flow": return flowRaw(byTF, book);
+    case "ema": return emaRaw(byTF);
+    case "smc": return smcRaw(byTF);
+    case "fvg": return fvgRaw(byTF);
+    case "confluence": return confluenceRaw(results);
+    default: return initialRaw(byTF);
+  }
+}
+function computeAllStyles(pair, byTF, book) {
+  const results = {};
+  for (const id of STYLE_IDS.filter((x) => x !== "confluence")) {
+    results[id] = finalizeSignal(pair, byTF, id, rawForStyle(id, byTF, book, results));
+  }
+  results.confluence = finalizeSignal(pair, byTF, "confluence", confluenceRaw(results));
+  return results;
+}
+function computeSignal(pair, byTF, styleId = selectedStyle, book = null) {
+  if (styleId === "confluence") return computeAllStyles(pair, byTF, book).confluence;
+  return finalizeSignal(pair, byTF, styleId, rawForStyle(styleId, byTF, book, null));
+}
+
+/* Style selector UI: chips + mini verdict row for all styles */
+function renderStyleBar() {
+  const chips = $("#style-chips"), mini = $("#style-mini"), help = $("#style-help");
+  if (!chips) return;
+  chips.innerHTML = SIGNAL_STYLES.map((s) =>
+    `<button type="button" class="style-chip${s.id === selectedStyle ? " active" : ""}" data-style="${s.id}" title="${s.help}" aria-pressed="${s.id === selectedStyle}">${s.label}</button>`).join("");
+  if (help) help.textContent = SIGNAL_STYLES.find((s) => s.id === selectedStyle).help;
+  if (mini) {
+    const have = stylePair === selectedPair() && Object.keys(styleResults).length;
+    mini.innerHTML = `<span class="mini-label">All styles</span>` + SIGNAL_STYLES.map((s) => {
+      const r = have ? styleResults[s.id] : null;
+      const v = r ? (r.verdict === "NO TRADE" ? "NO" : r.verdict) : "…";
+      const cls = r && r.verdict === "BUY" ? "buy" : r && r.verdict === "SELL" ? "sell" : "";
+      return `<button type="button" class="mini-chip ${cls}${s.id === selectedStyle ? " active" : ""}" data-style="${s.id}" title="${s.label}${r ? `: ${r.verdict} · strength ${r.strength}%` : ""}">${s.short} <b>${v}</b></button>`;
+    }).join("");
+  }
+}
+async function setSignalStyle(id) {
+  if (!STYLE_IDS.includes(id) || id === selectedStyle && stylePair === selectedPair()) {
+    if (STYLE_IDS.includes(id)) { selectedStyle = id; localStorage.setItem(LS.style, id); renderStyleBar(); }
+    return;
+  }
+  selectedStyle = id;
+  localStorage.setItem(LS.style, id);
+  renderStyleBar();
+  rankAt = 0; rankCache = {};   // ranking follows the selected style
+  if (unlocked && lastSignalData && lastSignalData.pair === selectedPair()) {
+    const { pair, byTF, label } = lastSignalData;
+    const book = await fetchOrderBook(pair, styleNeedsBook(id) ? 25000 : 60000);
+    if (selectedStyle !== id || selectedPair() !== pair) return;
+    styleResults = computeAllStyles(pair, byTF, book);
+    stylePair = pair;
+    renderStyleBar();
+    renderSignal(styleResults[id], label);
+    drawChart();
+    rankMarkets();
+  } else if (unlocked) loadAll();
+}
+
 function renderSignal(sig, feedLabel) {
   signal = sig;
+  const eyebrow = $("#signal-eyebrow");
+  if (eyebrow) eyebrow.textContent = `Entry Signal · ${styleLabel(sig.style || selectedStyle)}`;
   const banner = $("#signal-banner");
   banner.className = `banner ${sig.verdict === "BUY" ? "buy" : sig.verdict === "SELL" ? "sell" : "neutral"}`;
   $("#verdict").textContent = sig.verdict;
@@ -421,12 +929,17 @@ function drawChart() {
   let hi = -Infinity, lo = Infinity, vmax = 0;
   for (const c of data) { hi = Math.max(hi, c.h); lo = Math.min(lo, c.l); vmax = Math.max(vmax, c.v); }
   const pad = (hi - lo) * 0.06 || hi * 0.001; hi += pad; lo -= pad;
-  const lvlLines = showLevels ? levelLinesFor(selectedPair()) : [];
+  const overlay = showLevels ? styleOverlayFor(selectedPair()) : { lines: [], zones: [] };
+  const lvlLines = showLevels ? [...levelLinesFor(selectedPair()), ...overlay.lines] : [];
   /* include levels in scale only if reasonably near, so candles are not crushed */
   const range0 = hi - lo;
   for (const L of lvlLines) {
     if (L.price > hi && L.price < hi + range0 * 0.55) hi = L.price + range0 * 0.04;
     if (L.price < lo && L.price > lo - range0 * 0.55) lo = L.price - range0 * 0.04;
+  }
+  for (const z of overlay.zones) {
+    if (z.hi > hi && z.hi < hi + range0 * 0.55) hi = z.hi + range0 * 0.04;
+    if (z.lo < lo && z.lo > lo - range0 * 0.55) lo = z.lo - range0 * 0.04;
   }
   const slots = data.length + 6;   // right padding so latest candle is not squeezed at the corner
   const x = (i) => (i + 0.5) * (plotW / slots);
@@ -438,6 +951,16 @@ function drawChart() {
     const p = lo + ((hi - lo) * g) / 5, yy = y(p);
     ctx.strokeStyle = "rgba(139,150,169,.10)"; ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke();
     ctx.fillStyle = "#8b96a9"; ctx.fillText(fmt(p), plotW + 6, yy);
+  }
+  /* style zones: FVG / order block / value area bands */
+  for (const z of overlay.zones) {
+    const yTop = Math.max(0, y(z.hi)), yBot = Math.min(plotH, y(z.lo));
+    if (yBot <= 0 || yTop >= plotH) continue;
+    ctx.fillStyle = z.fill || "rgba(216,180,90,.12)";
+    ctx.fillRect(0, yTop, plotW, Math.max(2, yBot - yTop));
+    ctx.fillStyle = "rgba(230,236,245,.85)"; ctx.font = "bold 10px system-ui";
+    ctx.fillText(`${z.label} ${fmt(z.lo)}–${fmt(z.hi)}`, 6, yTop + 8);
+    ctx.font = "11px system-ui";
   }
   /* volume */
   data.forEach((c, i) => {
@@ -585,7 +1108,8 @@ async function loadAll() {
     chartCandles = []; drawChart();
     $("#chart-msg").textContent = `${pair} is data-only on IQ — chart/signal unavailable and sending is blocked.`;
     $("#chart-msg").classList.remove("hidden");
-    renderSignal({ verdict: "NO TRADE", side: null, pair, entry: null, R: null, reasons: [], why: `${pair} cannot be sent to IQ.` }, "—");
+    styleResults = {}; stylePair = ""; lastSignalData = null; renderStyleBar();
+    renderSignal({ verdict: "NO TRADE", side: null, pair, entry: null, R: null, style: selectedStyle, reasons: [], why: `${pair} cannot be sent to IQ.` }, "—");
     priceHeader(null, pair); $("#feed-label").textContent = "";
     return;
   }
@@ -601,7 +1125,14 @@ async function loadAll() {
     priceHeader(chartCandles[chartCandles.length - 1], pair);
     priceMap[pair] = chartCandles[chartCandles.length - 1].c;
     drawChart();
-    const sig = computeSignal(pair, byTF);
+    /* Order book: fresh when Order Flow/Confluence selected, else mini-row refresh max every 60s */
+    const book = await fetchOrderBook(pair, styleNeedsBook(selectedStyle) ? 25000 : 60000);
+    if (seq !== loadSeq || !unlocked) return;
+    lastSignalData = { pair, byTF, label };
+    styleResults = computeAllStyles(pair, byTF, book);
+    stylePair = pair;
+    renderStyleBar();
+    const sig = styleResults[selectedStyle];
     renderSignal(sig, label); drawChart();
     renderFavorites(); renderPositions(); checkOutcomes();
     refreshQuotes(); rankMarkets();
@@ -616,7 +1147,8 @@ async function loadAll() {
     $("#chart-msg").classList.remove("hidden");
     $("#feed-label").textContent = "Feed: unavailable";
     priceHeader(null, pair);
-    renderSignal({ verdict: "NO TRADE", side: null, pair, entry: null, R: null,
+    styleResults = {}; stylePair = ""; lastSignalData = null; renderStyleBar();
+    renderSignal({ verdict: "NO TRADE", side: null, pair, entry: null, R: null, style: selectedStyle,
       reasons: [{ text: "No live feed for this pair — no signal can be computed", cls: "down" }],
       why: "Feed unavailable — manual send only." }, "unavailable");
     renderFavorites(); renderPositions(); refreshQuotes();
@@ -813,7 +1345,7 @@ function renderPositions() {
         ? `<span class="${p.pct >= 0 ? "pos" : "neg"}">${p.pct >= 0 ? "+" : ""}${p.pct.toFixed(2)}%<span class="sub">${p.usd >= 0 ? "+" : "−"}$${Math.abs(p.usd).toFixed(2)} / $10k</span></span>`
         : `<span class="muted">—</span>`;
       return `<div class="pos-row">
-        <span class="pair">${pair}<span class="sub">${e.mode} · ${new Date(e.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span></span>
+        <span class="pair">${pair}<span class="sub">${e.mode}${e.style ? " · " + styleLabel(e.style) : ""} · ${new Date(e.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span></span>
         <span><span class="side-badge ${e.side.toLowerCase()}">${e.side}</span></span>
         <span class="hide-m">${Number(e.leverage).toFixed(2)}x</span>
         <span class="hide-m">${e.entry ? fmt(e.entry) : "—"}<span class="sub">${e.levels ? `SL ${fmt(e.levels.sl)} · TP ${fmt(e.levels.tp1)}` : "entry ref · no levels"}</span></span>
@@ -829,7 +1361,7 @@ function renderPositions() {
       <span><span class="side-badge ${String(e.side).toLowerCase()}">${e.side}</span></span>
       <span class="hide-m">${e.side === "CLOSE" ? "0" : Number(e.leverage).toFixed(2)}x</span>
       <span class="hide-m">${e.entry ? fmt(e.entry) : "—"}</span>
-      <span>${e.mode}</span>
+      <span>${e.mode}<span class="sub">${e.style ? styleLabel(e.style) : ""}</span></span>
       <span class="${e.status >= 200 && e.status < 300 ? "pos" : "neg"}">${e.status || "error"}</span>
     </div>`).join("")
     : `<div class="empty">Nothing sent yet.</div>`;
@@ -896,7 +1428,7 @@ async function maybeAutoSend(sig) {
   if (!leverageAllowed(leverage)) { msg("#banner-message", `AUTO blocked: ${leverage.toFixed(2)}x is above the IQ 0.25x cap.`, "error"); return; }
   await sendPayload(
     { pair: sig.pair, side: sig.side, leverage, target_leverage: sig.side === "LONG" ? leverage : -leverage },
-    { mode: "AUTO", msgSel: "#banner-message", entry: sig.entry, levels: sig.levels || null });
+    { mode: "AUTO", msgSel: "#banner-message", entry: sig.entry, levels: sig.levels || null, style: sig.style || selectedStyle });
 }
 async function autoScanFavorites() {
   if (mode !== "AUTO" || !unlocked) return;
@@ -909,7 +1441,8 @@ async function autoScanFavorites() {
       const byTF = {};
       for (const tf of ["15m", "1h", "4h"]) byTF[tf] = (await fetchCandles(pair, tf)).candles;
       priceMap[pair] = byTF["1h"][byTF["1h"].length - 1].c;
-      await maybeAutoSend(computeSignal(pair, byTF));
+      const book = styleNeedsBook(selectedStyle) ? await fetchOrderBook(pair, 60000) : null;
+      await maybeAutoSend(computeSignal(pair, byTF, selectedStyle, book));
     } catch { /* feed unavailable: skip pair */ }
   }
 }
@@ -964,7 +1497,7 @@ function levelsFor(p, entry) {
   }
   return null;
 }
-async function sendPayload(p, { mode: sendMode = "MANUAL", msgSel = "#send-message", entry = null, levels = undefined, outcomeFor = null } = {}) {
+async function sendPayload(p, { mode: sendMode = "MANUAL", msgSel = "#send-message", entry = null, levels = undefined, outcomeFor = null, style = null } = {}) {
   const prevOpen = openPositions()[p.pair] || null;
   if (!validatePayload(p, msgSel)) return { ok: false, status: 0 };
   msg(msgSel, `${sendMode === "AUTO" ? "AUTO sending" : "Sending"} ${p.pair} ${p.side}…`);
@@ -982,6 +1515,7 @@ async function sendPayload(p, { mode: sendMode = "MANUAL", msgSel = "#send-messa
   const entryRef = entry ?? priceMap[p.pair] ?? null;
   recordJournal({ t: Date.now(), pair: p.pair, side: p.side, leverage: p.leverage,
     entry: entryRef, mode: sendMode, status,
+    style: style || (outcomeFor && outcomeFor.style) || (signal.pair === p.pair && signal.style) || selectedStyle,
     levels: levels !== undefined ? levels : levelsFor(p, entryRef) });
   if (ok && p.side === "CLOSE" && outcomeFor) recordManualOutcome(outcomeFor, entryRef);
   if (ok && p.side !== "CLOSE" && prevOpen && prevOpen.side !== p.side) recordManualOutcome(prevOpen, entryRef);
@@ -1043,7 +1577,7 @@ function makeOutcome(pos, exit, result, hit, manual) {
   return { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
     journalId: pos.id || null, t: Date.now(), pair: pos.pair, side: pos.side,
     leverage: pos.leverage, entry: pos.entry, exit, result, hit,
-    pnlPct: p.pct, pnlUsd: p.usd, mode: pos.mode || "MANUAL", manual: Boolean(manual),
+    pnlPct: p.pct, pnlUsd: p.usd, mode: pos.mode || "MANUAL", style: pos.style || null, manual: Boolean(manual),
     closeSent: Boolean(manual), openT: pos.t || null };
 }
 function recordManualOutcome(pos, exit) {
@@ -1069,7 +1603,7 @@ async function checkOutcomes() {
         hit.result === "W" ? "win" : "loss");
       if (mode === "AUTO" && webhook()) {
         const r = await sendPayload({ pair, side: "CLOSE", leverage: 0, target_leverage: 0 },
-          { mode: "AUTO", msgSel: "#positions-message", entry: live });
+          { mode: "AUTO", msgSel: "#positions-message", entry: live, style: pos.style || null });
         if (r.ok) markCloseSent(o.id);
       }
       renderPositions();
@@ -1094,7 +1628,8 @@ $("#hit-notices").addEventListener("click", async (e) => {
   if (!closeBtn) return;
   const pair = closeBtn.dataset.pair;
   const r = await sendPayload({ pair, side: "CLOSE", leverage: 0, target_leverage: 0 },
-    { mode: "MANUAL", msgSel: "#positions-message", entry: priceMap[pair] || null });
+    { mode: "MANUAL", msgSel: "#positions-message", entry: priceMap[pair] || null,
+      style: (outcomes().find((o) => o.id === closeBtn.dataset.hitClose) || {}).style || null });
   if (r.ok) markCloseSent(closeBtn.dataset.hitClose);
   renderPositions();
 });
@@ -1424,6 +1959,12 @@ function levelLinesFor(pair) {
   ].filter((L) => L.price > 0);
 }
 function priceToY(price, hi, lo, plotH) { return ((hi - price) / (hi - lo)) * plotH; }
+/* Style context on chart: POC/VAH/VAL lines, FVG / order-block / value-area bands.
+   Shown for the selected pair whenever that style produced them, even on NO TRADE. */
+function styleOverlayFor(pair) {
+  if (signal.pair !== pair) return { lines: [], zones: [] };
+  return { lines: signal.extraLines || [], zones: signal.zones || [] };
+}
 $("#levels-toggle").addEventListener("click", () => {
   showLevels = !showLevels;
   const b = $("#levels-toggle");
@@ -1444,7 +1985,8 @@ async function rankMarkets(force = false) {
       try {
         const byTF = {};
         for (const tf of ["15m", "1h", "4h"]) byTF[tf] = (await fetchCandles(pair, tf)).candles;
-        const sig = computeSignal(pair, byTF);
+        const book = styleNeedsBook(selectedStyle) ? await fetchOrderBook(pair, 60000) : null;
+        const sig = computeSignal(pair, byTF, selectedStyle, book);
         const h1 = byTF["1h"], last = h1[h1.length - 1], prev = h1[Math.max(0, h1.length - 25)];
         priceMap[pair] = last.c;
         rankCache[pair] = { pair, verdict: sig.verdict, side: sig.side, strength: sig.strength || 0,
@@ -1725,5 +2267,11 @@ $("#breakdown-chart-btn").addEventListener("click", () => { breakdownView = "cha
 window.addEventListener("resize", () => { if (unlocked) drawPnlGraph(); });
 
 
+document.addEventListener("click", (e) => {
+  const chipBtn = e.target.closest("#style-chips [data-style], #style-mini [data-style]");
+  if (chipBtn) setSignalStyle(chipBtn.dataset.style);
+});
+
 /* Initial state: PIN gate only */
+renderStyleBar();
 renderPinGate();

@@ -47,3 +47,23 @@ and a manual Pair -> Short/Long/Close -> Leverage sender.
   e.g. xyz:AMD, xyz:SP500, xyz:XYZ100, xyz:EWY, xyz:GOLD).
   AUDUSD + USDCAD have no public feed: chart/signal unavailable, manual send works.
 - NAS100/US30 removed (favorites migrate to XYZ100USD/SP500USD).
+
+## Signal Styles
+Selector above the Entry Signal banner (persisted per device, default Initial),
+plus a mini verdict row showing all styles at once; click a mini chip to switch.
+The selected style drives the banner verdict/reasons/strength/levels, chart
+overlays, Send, AUTO scan and market ranking. Levels stay SL 1R / TP1 2R /
+TP2 4R (R = 1h ATR) for every style. Journal entries record the style.
+
+- Initial: EMA21/89 agreement 15m+1h+4h + ATR volatility gate + overextension guard.
+- RSI: RSI(14) 15m/1h/4h momentum (55-70 rising / 30-45 falling) or reversal
+  cross back from <30 / >70; no chasing >=75 / <=25; needs 2 TF agreeing, none opposite.
+- Volume Profile: 1h ~200 candles, POC/VAH/VAL (70% value area) drawn on chart;
+  buy above POC with acceptance, sell below, near POC = NO TRADE.
+- Order Flow: Hyperliquid l2Book snapshot (not trade tape); bid depth share
+  within 0.5% of mid >=60% buy / <=40% sell; wide spread or no book = NO TRADE.
+- EMA: EMA9/21/50/200 stack on 1h+4h must align.
+- SMC: swing structure, BOS/CHoCH, liquidity sweep + reclaim, order-block zone on chart.
+- ICT FVG: nearby unfilled fair value gap in trend direction, zone drawn on chart.
+- Confluence: 7 styles vote weighted by strength; needs >=4 agreeing and at
+  most 1 strong opposite, else NO TRADE.
