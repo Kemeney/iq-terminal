@@ -1,7 +1,7 @@
 "use strict";
 const $ = (s) => document.querySelector(s);
 /* Same localStorage keys as the previous version, so an existing PIN/webhook on a device carries over. */
-const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style" };
+const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style", accountBalance: "sc_account_balance" };
 const BLOCKED = new Set(["GBPUSD", "USDJPY"]); // data-only on IQ, never send
 const TF_MS = { "1m": 60e3, "5m": 300e3, "15m": 900e3, "1h": 3600e3, "4h": 14400e3, "1d": 86400e3, "1w": 604800e3 };
 
@@ -60,6 +60,37 @@ const _now = new Date(); let calCursor = { y: _now.getFullYear(), m: _now.getMon
 
 function msg(sel, text, kind = "") { const e = $(sel); if (e) { e.textContent = text; e.className = `message ${kind}`.trim(); } }
 function webhook() { return localStorage.getItem(LS.webhook) || ""; }
+/* Editable account balance: $ estimates rescale from stored % (default $10,000). */
+const DEFAULT_BALANCE = 10000;
+function validBalance(v) { const n = Number(v); return isFinite(n) && n > 0 && n <= 100000000 ? n : null; }
+function loadAccountBalance() { return validBalance(localStorage.getItem(LS.accountBalance)) || DEFAULT_BALANCE; }
+let accountBalance = loadAccountBalance();
+function usdFromPct(pct, base = accountBalance) { return (Number(pct) || 0) / 100 * base; }
+function outcomePct(o) {
+  if (o && isFinite(Number(o.pnlPct)) && o.pnlPct !== null && o.pnlPct !== "") return Number(o.pnlPct);
+  return o && isFinite(Number(o.pnlUsd)) ? Number(o.pnlUsd) / 100 : 0; // legacy $ were per $10k
+}
+function outcomeUsd(o, base = accountBalance) { return usdFromPct(outcomePct(o), base); }
+function fmtAccount(v = accountBalance) {
+  return "$" + Number(v).toLocaleString("en-US", { maximumFractionDigits: Number.isInteger(Number(v)) ? 0 : 2 });
+}
+function accountEstLabel() { return `on ${fmtAccount()} account (est, verify in IQ)`; }
+function renderAccountBalance() {
+  document.querySelectorAll(".est-label").forEach((e) => { e.textContent = accountEstLabel(); });
+  document.querySelectorAll(".account-balance-input").forEach((i) => {
+    if (document.activeElement !== i) i.value = String(accountBalance);
+  });
+}
+function setAccountBalance(v) {
+  const n = validBalance(v);
+  if (!n) return false;
+  accountBalance = n;
+  localStorage.setItem(LS.accountBalance, String(n));
+  analyticsSig = "";
+  renderAccountBalance();
+  if (unlocked) renderPositions();
+  return true;
+}
 function selectedPair() {
   const v = $("#pair").value;
   return (v === "__custom" ? $("#custom-pair").value : v).trim().toUpperCase();
@@ -129,7 +160,7 @@ function showApp() {
   unlocked = true;
   $("#pin-gate").classList.add("hidden");
   $("#app").classList.remove("hidden");
-  armRelock(); syncPairBtn(); renderWebhook(); renderPreview(); renderMode(); renderStyleBar(); renderFavorites(); renderPositions();
+  armRelock(); syncPairBtn(); renderAccountBalance(); renderWebhook(); renderPreview(); renderMode(); renderStyleBar(); renderFavorites(); renderPositions();
   loadAll();
   clearInterval(refreshTimer);
   refreshTimer = setInterval(() => { if (unlocked && !document.hidden) loadAll(); }, 30000);
@@ -1324,12 +1355,12 @@ function derivePositions(entries, outs) {
   return open;
 }
 function openPositions() { return derivePositions(journal(), outcomes()); }
-/* PnL: % of base = direction * price move % * leverage. $ shown per $10,000 base. */
+/* PnL: % of account = direction * price move % * leverage. $ on editable account balance. */
 function pnl(entry, live) {
   if (!entry || !entry.entry || !live) return null;
   const dir = entry.side === "LONG" ? 1 : -1;
   const pct = dir * ((live - entry.entry) / entry.entry) * entry.leverage * 100;
-  return { pct, usd: (pct / 100) * 10000 };
+  return { pct, usd: usdFromPct(pct) };
 }
 function renderPositions() {
   const open = openPositions();
@@ -1342,7 +1373,7 @@ function renderPositions() {
       const e = open[pair], live = priceMap[pair];
       const p = pnl(e, live);
       const pnlHtml = p
-        ? `<span class="${p.pct >= 0 ? "pos" : "neg"}">${p.pct >= 0 ? "+" : ""}${p.pct.toFixed(2)}%<span class="sub">${p.usd >= 0 ? "+" : "−"}$${Math.abs(p.usd).toFixed(2)} / $10k</span></span>`
+        ? `<span class="${p.pct >= 0 ? "pos" : "neg"}">${p.pct >= 0 ? "+" : ""}${p.pct.toFixed(2)}%<span class="sub">${p.usd >= 0 ? "+" : "−"}$${Math.abs(p.usd).toFixed(2)} est.</span></span>`
         : `<span class="muted">—</span>`;
       return `<div class="pos-row">
         <span class="pair">${pair}<span class="sub">${e.mode}${e.style ? " · " + styleLabel(e.style) : ""} · ${new Date(e.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span></span>
@@ -1545,8 +1576,12 @@ renderLeveragePresets();
 
 /* ---------- Outcomes: SL/TP hits, win rate, form, calendar, PnL graph ---------- */
 function outcomes() {
-  try { const o = JSON.parse(localStorage.getItem(LS.outcomes) || "[]"); return Array.isArray(o) ? o : []; }
-  catch { return []; }
+  try {
+    const o = JSON.parse(localStorage.getItem(LS.outcomes) || "[]");
+    if (!Array.isArray(o)) return [];
+    /* % is source of truth; $ always recomputed on current account balance. */
+    return o.map((x) => { const pct = outcomePct(x); return { ...x, pnlPct: pct, pnlUsd: usdFromPct(pct) }; });
+  } catch { return []; }
 }
 function saveOutcomes(o) { localStorage.setItem(LS.outcomes, JSON.stringify(o.slice(-500))); }
 function toast(text, kind = "") {
@@ -1577,7 +1612,7 @@ function makeOutcome(pos, exit, result, hit, manual) {
   return { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
     journalId: pos.id || null, t: Date.now(), pair: pos.pair, side: pos.side,
     leverage: pos.leverage, entry: pos.entry, exit, result, hit,
-    pnlPct: p.pct, pnlUsd: p.usd, mode: pos.mode || "MANUAL", style: pos.style || null, manual: Boolean(manual),
+    pnlPct: p.pct, pnlUsd: p.usd, balanceAtClose: accountBalance, mode: pos.mode || "MANUAL", style: pos.style || null, manual: Boolean(manual),
     closeSent: Boolean(manual), openT: pos.t || null };
 }
 function recordManualOutcome(pos, exit) {
@@ -1599,7 +1634,7 @@ async function checkOutcomes() {
       if (outcomes().some((o) => o.journalId && o.journalId === pos.id)) continue;
       const o = makeOutcome(pos, hit.exit, hit.result, hit.hit, false);
       saveOutcomes([...outcomes(), o]);
-      toast(`${pair} ${hit.hit} hit — ${hit.result === "W" ? "WIN" : "LOSS"} ${o.pnlUsd >= 0 ? "+" : "−"}$${Math.abs(o.pnlUsd).toFixed(2)}/$10k`,
+      toast(`${pair} ${hit.hit} hit — ${hit.result === "W" ? "WIN" : "LOSS"} ${o.pnlUsd >= 0 ? "+" : "−"}$${Math.abs(o.pnlUsd).toFixed(2)} est.`,
         hit.result === "W" ? "win" : "loss");
       if (mode === "AUTO" && webhook()) {
         const r = await sendPayload({ pair, side: "CLOSE", leverage: 0, target_leverage: 0 },
@@ -1616,7 +1651,7 @@ function markCloseSent(id) {
 function renderHitNotices() {
   const pending = outcomes().filter((o) => !o.manual && !o.closeSent);
   $("#hit-notices").innerHTML = pending.map((o) => `<div class="hit-notice">
-    <span>${o.pair} ${o.hit} hit — ${o.result === "W" ? "WIN" : "LOSS"} (${o.pnlUsd >= 0 ? "+" : "−"}$${Math.abs(o.pnlUsd).toFixed(2)}/$10k est.) Send Close?</span>
+    <span>${o.pair} ${o.hit} hit — ${o.result === "W" ? "WIN" : "LOSS"} (${o.pnlUsd >= 0 ? "+" : "−"}$${Math.abs(o.pnlUsd).toFixed(2)} est.) Send Close?</span>
     <button class="close-btn" data-hit-close="${o.id}" data-pair="${o.pair}">Send Close</button>
     <button class="ghost small-btn" data-hit-dismiss="${o.id}">Dismiss</button>
   </div>`).join("");
@@ -1700,7 +1735,7 @@ function renderCalendar() {
   $("#calendar").innerHTML = html;
   const sel = calSelected && agg[calSelected];
   $("#cal-day").innerHTML = calSelected
-    ? (sel ? `<b>${calSelected}</b> · net ${sel.net >= 0 ? "+" : "−"}$${Math.abs(sel.net).toFixed(2)}/$10k<br>` +
+    ? (sel ? `<b>${calSelected}</b> · net ${sel.net >= 0 ? "+" : "−"}$${Math.abs(sel.net).toFixed(2)} est.<br>` +
         sel.items.map((o) => `${o.result === "W" ? "🟢" : "🔴"} ${o.pair} ${o.side} ${o.hit} ${o.pnlUsd >= 0 ? "+" : "−"}$${Math.abs(o.pnlUsd).toFixed(2)}`).join("<br>")
       : `<b>${calSelected}</b> · no closed signals.`)
     : "Tap a day for its signals.";
@@ -1734,9 +1769,9 @@ function drawPnlGraph() {
   const _dd = _peak - _net;
   const head = $("#growth-head");
   if (head) {
-    const hv = graphMode === "growth" ? `${_net >= 0 ? "+" : "−"}${Math.abs(_net / 100).toFixed(2)}%`
-      : graphMode === "balance" ? `$${(10000 + _net).toFixed(2)}`
-      : graphMode === "drawdown" ? `−${(_dd / 100).toFixed(2)}%`
+    const hv = graphMode === "growth" ? `${_net >= 0 ? "+" : "−"}${Math.abs(_net / accountBalance * 100).toFixed(2)}%`
+      : graphMode === "balance" ? `$${(accountBalance + _net).toFixed(2)}`
+      : graphMode === "drawdown" ? `−${(_dd / accountBalance * 100).toFixed(2)}%`
       : `${_net >= 0 ? "+" : "−"}$${Math.abs(_net).toFixed(2)}`;
     head.textContent = outs.length ? hv : "—";
     head.className = "growth-head " + (graphMode === "drawdown" ? (_dd > 0 ? "neg" : "pos") : _net >= 0 ? "pos" : "neg");
@@ -1775,13 +1810,13 @@ function drawPnlGraph() {
   let peak = 0;
   const pts = rawPts.map((pt) => {
     peak = Math.max(peak, pt.cum);
-    const v = graphMode === "growth" ? pt.cum / 100
-      : graphMode === "balance" ? 10000 + pt.cum
-      : graphMode === "drawdown" ? -(peak - pt.cum) / 100
+    const v = graphMode === "growth" ? pt.cum / accountBalance * 100
+      : graphMode === "balance" ? accountBalance + pt.cum
+      : graphMode === "drawdown" ? -(peak - pt.cum) / accountBalance * 100
       : pt.cum; // profit
     return { ...pt, v };
   });
-  const baseVal = graphMode === "balance" ? 10000 : 0;
+  const baseVal = graphMode === "balance" ? accountBalance : 0;
   const vals = [baseVal, ...pts.map((p) => p.v)];
   let hi = Math.max(...vals), lo = Math.min(...vals);
   if (hi === lo) { hi += 1; lo -= 1; }
@@ -1886,7 +1921,7 @@ function tickClock() {
 let showLevels = true;
 let monthlyUnit = "pct", advView = "table", breakdownView = "table";
 let rankCache = {}, rankAt = 0, rankingBusy = false, analyticsSig = "";
-const BASE_USD = 10000;
+/* accountBalance (editable) is the $ base; see top of file. */
 const money = (v) => `${v >= 0 ? "+" : "−"}$${Math.abs(v).toFixed(2)}`;
 const pctFmt = (v, d = 2) => v == null || !isFinite(v) ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(d)}%`;
 
@@ -2023,19 +2058,19 @@ document.addEventListener("click", (e) => {
   if (row) switchPair(row.dataset.rankPair);
 });
 
-/* ---------- Analytics (local journal outcomes only, est. per $10k) ---------- */
+/* ---------- Analytics (local journal outcomes only, est. on editable account) ---------- */
 function sortedOutcomes(outs) { return [...outs].sort((a, b) => a.t - b.t); }
-function analytics(outs, openPnlUsd = 0) {
+function analytics(outs, openPnlUsd = 0, base = accountBalance) {
   const o = sortedOutcomes(outs);
   const wins = o.filter((x) => x.result === "W"), losses = o.filter((x) => x.result === "L");
   const net = o.reduce((a, x) => a + (x.pnlUsd || 0), 0);
   const grossWin = wins.reduce((a, x) => a + Math.max(0, x.pnlUsd || 0), 0);
   const grossLoss = Math.abs(losses.reduce((a, x) => a + Math.min(0, x.pnlUsd || 0), 0));
-  let cum = 0, peak = 0, maxDD = 0, highest = BASE_USD;
+  let cum = 0, peak = 0, maxDD = 0, highest = base;
   for (const x of o) {
     cum += x.pnlUsd || 0;
     peak = Math.max(peak, cum); maxDD = Math.max(maxDD, peak - cum);
-    highest = Math.max(highest, BASE_USD + cum);
+    highest = Math.max(highest, base + cum);
   }
   const days = new Set(o.map((x) => dayKey(x.t))).size;
   const months = new Set(o.map((x) => dayKey(x.t).slice(0, 7))).size;
@@ -2054,11 +2089,11 @@ function analytics(outs, openPnlUsd = 0) {
   return {
     total: o.length, wins: wins.length, losses: losses.length,
     winRate: o.length ? (wins.length / o.length) * 100 : null,
-    net, netPct: net / 100, gainPct: net / 100,
-    avgDailyPct: days ? net / 100 / days : null,
-    avgMonthlyPct: months ? net / 100 / months : null,
-    drawdownUsd: maxDD, drawdownPct: maxDD / 100,
-    balance: BASE_USD + net, equity: BASE_USD + net + openPnlUsd, highest,
+    net, netPct: base ? net / base * 100 : 0, gainPct: base ? net / base * 100 : 0,
+    avgDailyPct: days && base ? net / base * 100 / days : null,
+    avgMonthlyPct: months && base ? net / base * 100 / months : null,
+    drawdownUsd: maxDD, drawdownPct: base ? maxDD / base * 100 : 0,
+    balance: base + net, equity: base + net + openPnlUsd, highest,
     avgWin: wins.length ? grossWin / wins.length : null,
     avgLoss: losses.length ? grossLoss / losses.length : null,
     profitFactor: grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? Infinity : null),
@@ -2123,13 +2158,13 @@ function smartInsights(outs, a) {
   }
   const bd = breakdownBySymbol(outs);
   if (bd.length > 1) {
-    out.push({ icon: "🎯", text: `Best pair <b>${bd[0].pair}</b> (${money(bd[0].usd)}/$10k) · weakest <b>${bd[bd.length - 1].pair}</b> (${money(bd[bd.length - 1].usd)}/$10k).` });
+    out.push({ icon: "🎯", text: `Best pair <b>${bd[0].pair}</b> (${money(bd[0].usd)} est.) · weakest <b>${bd[bd.length - 1].pair}</b> (${money(bd[bd.length - 1].usd)} est.).` });
   }
   const byHour = {};
   for (const o of outs) { const h = new Date(o.t).getHours(); byHour[h] = (byHour[h] || 0) + (o.pnlUsd || 0); }
   const hours = Object.entries(byHour).sort((x, y) => y[1] - x[1]);
   if (hours.length > 2) {
-    out.push({ icon: "🕐", text: `Best closing hour <b>${String(hours[0][0]).padStart(2, "0")}:00</b> (${money(hours[0][1])}/$10k) · weakest <b>${String(hours[hours.length - 1][0]).padStart(2, "0")}:00</b> (${money(hours[hours.length - 1][1])}/$10k) local time.` });
+    out.push({ icon: "🕐", text: `Best closing hour <b>${String(hours[0][0]).padStart(2, "0")}:00</b> (${money(hours[0][1])} est.) · weakest <b>${String(hours[hours.length - 1][0]).padStart(2, "0")}:00</b> (${money(hours[hours.length - 1][1])} est.) local time.` });
   }
   const st = computeStats(outs);
   if (st.streak >= 3) {
@@ -2138,7 +2173,7 @@ function smartInsights(outs, a) {
       : `<b>${st.streak} losses in a row</b> — consider pausing Auto and reviewing before the next signal.` });
   }
   if (a.expectancy != null) {
-    out.push({ icon: "🧮", text: `Expectancy <b>${money(a.expectancy)}</b> per trade (est. per $10k)${a.expectancy > 0 ? " — positive edge so far." : " — negative; the setup or exits need work."}` });
+    out.push({ icon: "🧮", text: `Expectancy <b>${money(a.expectancy)}</b> per trade (est. on ${fmtAccount()} account)${a.expectancy > 0 ? " — positive edge so far." : " — negative; the setup or exits need work."}` });
   }
   return out;
 }
@@ -2163,7 +2198,7 @@ function miniBars(rows) {
 function renderAnalytics() {
   const acct = $("#account-stats"); if (!acct) return;
   const outs = outcomes();
-  const sig = outs.length + ":" + (outs.length ? outs[outs.length - 1].id : "") + ":" + Math.round(openPnlTotal()) + ":" + monthlyUnit + advView + breakdownView;
+  const sig = accountBalance + ":" + outs.length + ":" + (outs.length ? outs[outs.length - 1].id : "") + ":" + Math.round(openPnlTotal()) + ":" + monthlyUnit + advView + breakdownView;
   if (sig === analyticsSig) return;
   analyticsSig = sig;
   const a = analytics(outs, openPnlTotal());
@@ -2183,14 +2218,14 @@ function renderAnalytics() {
   const months = monthlyReturns(outs);
   const years = Object.keys(months).sort();
   const cell = (c) => !c || !c.n ? `<td class="muted">–</td>`
-    : `<td class="${c.usd >= 0 ? "pos" : "neg"}">${monthlyUnit === "pct" ? pctFmt(c.usd / 100, 2) : money(c.usd)}</td>`;
+    : `<td class="${c.usd >= 0 ? "pos" : "neg"}">${monthlyUnit === "pct" ? pctFmt(c.usd / accountBalance * 100, 2) : money(c.usd)}</td>`;
   $("#monthly-returns").innerHTML = years.length
     ? `<table class="stats-table"><thead><tr><th>Year</th>${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"].map((m) => `<th>${m}</th>`).join("")}<th>Total</th></tr></thead><tbody>` +
       years.map((y) => {
         const tot = months[y].reduce((acc, c) => acc + c.usd, 0);
-        return `<tr><td>${y}</td>${months[y].map(cell).join("")}<td class="${tot >= 0 ? "pos" : "neg"}">${monthlyUnit === "pct" ? pctFmt(tot / 100) : money(tot)}</td></tr>`;
+        return `<tr><td>${y}</td>${months[y].map(cell).join("")}<td class="${tot >= 0 ? "pos" : "neg"}">${monthlyUnit === "pct" ? pctFmt(tot / accountBalance * 100) : money(tot)}</td></tr>`;
       }).join("") +
-      `<tr class="total"><td>Total</td><td colspan="12"></td><td class="${a.net >= 0 ? "pos" : "neg"}">${monthlyUnit === "pct" ? pctFmt(a.net / 100) : money(a.net)}</td></tr></tbody></table>`
+      `<tr class="total"><td>Total</td><td colspan="12"></td><td class="${a.net >= 0 ? "pos" : "neg"}">${monthlyUnit === "pct" ? pctFmt(a.net / accountBalance * 100) : money(a.net)}</td></tr></tbody></table>`
     : `<div class="empty">No closed signals yet.</div>`;
   /* Advanced */
   const adv = $("#advanced-stats");
@@ -2271,6 +2306,21 @@ document.addEventListener("click", (e) => {
   const chipBtn = e.target.closest("#style-chips [data-style], #style-mini [data-style]");
   if (chipBtn) setSignalStyle(chipBtn.dataset.style);
 });
+
+document.querySelectorAll("[data-balance-form]").forEach((form) => {
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = form.querySelector(".account-balance-input");
+    const msgs = document.querySelectorAll(".balance-msg");
+    if (setAccountBalance(input.value)) {
+      msgs.forEach((m) => { m.textContent = `Saved — $ estimates now on ${fmtAccount()} account.`; m.className = "message balance-msg success"; });
+    } else {
+      msgs.forEach((m) => { m.textContent = "Enter a balance above $0."; m.className = "message balance-msg error"; });
+      input.focus();
+    }
+  });
+});
+renderAccountBalance();
 
 /* Initial state: PIN gate only */
 renderStyleBar();

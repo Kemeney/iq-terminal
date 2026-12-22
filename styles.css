@@ -508,3 +508,104 @@ body{
   .style-chip{min-height:34px;padding:.3rem .65rem;font-size:.82rem}
   .style-help{font-size:.74rem}
 }
+
+/* ---------- v6: mode icons, editable balance, tiny style chips, uniform panels ---------- */
+html,body{overflow-x:clip;max-width:100%}
+.shell,.shell>*{min-width:0}
+.mode-toggle button{display:inline-flex;align-items:center;gap:.42rem;min-height:40px}
+.mode-icon{width:18px;height:18px;flex:none}
+#mode-auto.active .loop-icon{animation:loopspin 2.6s linear infinite}
+@keyframes loopspin{to{transform:rotate(360deg)}}
+.balance-form{display:flex;align-items:end;gap:.5rem;flex-wrap:wrap;margin:.35rem 0 .15rem}
+.balance-form label{margin:0;flex:1;min-width:9rem}
+.balance-form input{width:100%;min-height:42px;margin-top:.3rem;background:#0a0e15;font-weight:800}
+.balance-form button{min-height:42px;flex:none}
+.balance-msg{min-height:0;margin:.25rem 0 0;font-size:.8rem}
+.balance-msg:empty{display:none}
+
+/* tiny Signal Style chips, one scrollable row */
+.style-bar{padding:.5rem .7rem;gap:.35rem;overflow:hidden}
+.style-row{flex-wrap:nowrap;min-width:0}
+.style-label{font-size:.64rem}
+.style-chips,.style-mini{
+  flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;min-width:0;flex:1;
+  scrollbar-width:thin;scrollbar-color:#2a3548 transparent;
+  -webkit-overflow-scrolling:touch;padding-bottom:.15rem;
+}
+.style-chips::-webkit-scrollbar,.style-mini::-webkit-scrollbar{height:4px}
+.style-chips::-webkit-scrollbar-thumb,.style-mini::-webkit-scrollbar-thumb{background:#2a3548;border-radius:99px}
+.style-chip{flex:none;min-height:32px;padding:.22rem .55rem;font-size:.72rem;font-weight:700}
+.mini-chip{flex:none;min-height:28px;padding:.16rem .5rem;font-size:.7rem}
+.mini-label{flex:none;font-size:.64rem}
+.style-help{font-size:.72rem}
+
+/* uniform panels: equal width/height rows, fixed, content scrolls inside */
+.stats-grid,.markets-grid,.analytics-grid,.panel-grid{align-items:stretch}
+.stats-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.markets-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.analytics-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.analytics-grid .insights-panel{grid-column:1/-1}
+.panel-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.panel{min-width:0;display:flex;flex-direction:column;overflow:hidden}
+.stats-grid .panel{height:500px}
+.markets-grid .panel{height:380px}
+.analytics-grid .panel{height:470px}
+.analytics-grid .insights-panel{height:340px}
+.panel-grid .panel{height:520px}
+.positions-panel{max-height:560px}
+.panel-scroll{
+  flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-color:#2a3548 transparent;padding-right:.2rem;
+}
+.panel-scroll::-webkit-scrollbar,.table-scroll::-webkit-scrollbar{width:5px;height:5px}
+.panel-scroll::-webkit-scrollbar-thumb,.table-scroll::-webkit-scrollbar-thumb{background:#2a3548;border-radius:99px}
+.table-scroll{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+#positions,#journal{overflow-y:auto;min-height:0;scrollbar-width:thin;scrollbar-color:#2a3548 transparent}
+#positions{max-height:240px}
+#journal{max-height:220px}
+.pnl-panel .pnl-wrap{flex:1;min-height:0;height:auto}
+.cal-scroll{display:flex;flex-direction:column}
+.growth-tabs{overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none}
+.growth-tabs::-webkit-scrollbar{display:none}
+.growth-tabs button{flex:none}
+.panel-head{flex-wrap:wrap}
+.panel-head h2{flex:none}
+.est-label{text-align:right}
+
+@media(max-width:1020px){
+  .stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .cal-panel{grid-column:1/-1}
+  .analytics-grid{grid-template-columns:1fr}
+  .analytics-grid .insights-panel{grid-column:auto}
+  .panel-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:680px){
+  .shell{padding:.45rem .5rem .9rem}
+  .brand .title{display:none}
+  .mode-toggle button{min-height:42px;padding:.3rem .55rem;gap:.3rem}
+  .mode-icon{width:17px;height:17px}
+  .mode-label{font-size:.68rem;letter-spacing:.03em}
+  #pair-btn,.fav-toggle,.lock-btn{min-height:44px}
+  .style-chip{min-height:38px;font-size:.72rem;padding:.25rem .6rem}
+  .mini-chip{min-height:34px;font-size:.7rem}
+  .stats-grid,.markets-grid,.analytics-grid,.panel-grid{grid-template-columns:minmax(0,1fr)}
+  .cal-panel{grid-column:auto}
+  .stats-grid .panel,.markets-grid .panel,.analytics-grid .panel,
+  .analytics-grid .insights-panel,.panel-grid .panel{height:440px;width:100%}
+  .positions-panel{max-height:520px}
+  .chart-wrap{height:400px;min-height:400px}
+  .lev-presets{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .lev-chip{min-height:46px}
+  .banner-send .send,.close-btn,.segmented label{min-height:48px}
+  .graph-toggle button{min-height:40px}
+  .cal-cell{min-height:48px}
+  .balance-form input,.balance-form button{min-height:46px}
+  .session-bar{overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none}
+  .session-bar::-webkit-scrollbar{display:none}
+  .session-dots{width:auto;margin-left:auto;white-space:nowrap}
+  .clock-chips{flex:none}
+  .fav-row{max-width:100%}
+  .levels{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .stats-row{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .stat span{font-size:1rem;word-break:break-word}
+}
