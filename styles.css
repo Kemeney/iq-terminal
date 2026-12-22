@@ -1037,8 +1037,8 @@ dialog.dialog-fallback::before{content:"";position:fixed;inset:0;background:rgba
 .auth-card .pin-icon{margin:0 auto}
 .auth-state{display:flex;flex-direction:column;align-items:center;gap:.7rem;margin-top:1rem}
 .auth-state .muted{margin:0}
-.google-btn{display:flex;align-items:center;justify-content:center;gap:.65rem;width:100%;min-height:52px;background:#fff;color:#1f1f1f;font-weight:700;border-color:#dadce0;font-size:1rem}
-.google-btn:hover:not(:disabled){background:#f8f9fa;border-color:#c4c9d1}
+.gis-wrap{display:flex;align-items:center;justify-content:center;width:100%;min-height:44px}
+.gis-wrap iframe{max-width:100%}
 .auth-note{line-height:1.5}
 .auth-status{font-size:1.08rem;font-weight:800;margin:0}
 .auth-status.error{color:var(--red)}

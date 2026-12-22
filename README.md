@@ -130,3 +130,10 @@ Option B — Firebase CLI (logged in as the project owner):
 
 Also confirm in Firebase Console → Authentication → Settings → Authorized
 domains includes `xaugorithm.github.io`, and Google provider is enabled.
+
+Sign-in uses Google Identity Services (official Google button) exchanging the
+ID token via Firebase `signInWithCredential` — this bypasses the Firebase
+authDomain iframe/redirect handler, which fails with `auth/internal-error` on
+github.io. Required once in Google Cloud Console → APIs & Services →
+Credentials → the web OAuth client: add `https://xaugorithm.github.io` to
+**Authorized JavaScript origins**.

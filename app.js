@@ -3206,9 +3206,16 @@ const FIREBASE_CONFIG = {
 };
 const OWNER_EMAIL = "vkimny@gmail.com";
 const FIREBASE_SDK = "12.6.0";
+/* Google Identity Services web client (public ID). GIS returns an ID token
+   on this origin, exchanged via signInWithCredential — this bypasses the
+   Firebase authDomain iframe/redirect handler, which fails with
+   auth/internal-error on github.io under cross-site cookie partitioning.
+   Requires https://xaugorithm.github.io in the OAuth client's Authorized
+   JavaScript origins (Google Cloud Console). */
+const GOOGLE_CLIENT_ID = "478440936248-6o60nlk2hn93jrd248or8vilifl6nr2l.apps.googleusercontent.com";
 let authApproved = false, authUser = null, authProfile = null, fb = null;
 let unsubProfile = null, unsubAdmin = null, cloudReady = false;
-let signInBusy = false, authRedirectError = null;
+let signInBusy = false, gisLoadPromise = null, gisInitialized = false;
 
 function isOwnerEmail(email) { return String(email || "").toLowerCase() === OWNER_EMAIL; }
 /* Pure gate state machine (harness-tested):
@@ -3355,6 +3362,67 @@ async function cloudLoadOrUpload() {
     console.warn("cloud load failed", e.code || e.message);
   }
 }
+
+/* ----- Google Identity Services (GIS) sign-in ----- */
+function loadGis() {
+  if (window.google?.accounts?.id) return Promise.resolve();
+  if (gisLoadPromise) return gisLoadPromise;
+  gisLoadPromise = new Promise((resolve, reject) => {
+    const el = document.createElement("script");
+    el.src = "https://accounts.google.com/gsi/client";
+    el.async = true; el.defer = true;
+    el.onload = () => window.google?.accounts?.id
+      ? resolve() : reject(new Error("Google sign-in library did not initialise"));
+    el.onerror = () => { gisLoadPromise = null; reject(new Error("Could not load Google sign-in library (network/blocked)")); };
+    document.head.appendChild(el);
+  });
+  return gisLoadPromise;
+}
+async function handleGoogleCredential(response) {
+  if (signInBusy) return;
+  const idToken = response?.credential;
+  if (!idToken) { authMsg("Sign-in failed: Google returned no credential.", "error"); return; }
+  if (!fb) { authMsg("Sign-in failed: Firebase not ready yet — tap Retry connection.", "error"); return; }
+  signInBusy = true;
+  authMsg("Signing in…");
+  try {
+    await fb.setPersistence(fb.auth, fb.browserLocalPersistence).catch(() => {});
+    const credential = fb.GoogleAuthProvider.credential(idToken);
+    await fb.signInWithCredential(fb.auth, credential);
+    authMsg("");   // onAuthStateChanged takes over (approval gate / PIN)
+  } catch (e) {
+    authMsg("Sign-in failed: " + (e.code || "auth/error") +
+      (e.message ? " — " + e.message : ""), "error");
+  } finally { signInBusy = false; }
+}
+async function initGisButton() {
+  const wrap = $("#google-signin");
+  if (!wrap || !fb) return;
+  try {
+    await loadGis();
+    if (!gisInitialized) {
+      window.google.accounts.id.initialize({
+        client_id: GOOGLE_CLIENT_ID,
+        callback: handleGoogleCredential,
+        auto_select: false,
+        ux_mode: "popup",
+      });
+      gisInitialized = true;
+    }
+    const width = Math.max(240, Math.min(400, Math.floor(wrap.clientWidth) || 320));
+    wrap.innerHTML = "";
+    window.google.accounts.id.renderButton(wrap, {
+      type: "standard", theme: "filled_black", size: "large",
+      text: "signin_with", shape: "rectangular", logo_alignment: "left", width,
+    });
+  } catch (e) {
+    wrap.innerHTML = "";
+    authMsg("Google sign-in unavailable: " + (e.message || e) +
+      ". If this says the origin is not allowed, add https://xaugorithm.github.io" +
+      " to the OAuth client's Authorized JavaScript origins in Google Cloud Console.", "error");
+    $("#auth-retry").classList.remove("hidden");
+  }
+}
 async function initAuth() {
   authShow("loading"); authMsg(""); $("#auth-retry").classList.add("hidden");
   try {
@@ -3363,28 +3431,18 @@ async function initAuth() {
       import(`https://www.gstatic.com/firebasejs/${FIREBASE_SDK}/firebase-auth.js`),
       import(`https://www.gstatic.com/firebasejs/${FIREBASE_SDK}/firebase-firestore.js`),
     ]);
-    const app = appMod.initializeApp(FIREBASE_CONFIG);
+    const app = appMod.getApps().length ? appMod.getApp() : appMod.initializeApp(FIREBASE_CONFIG);
     fb = { auth: authMod.getAuth(app), db: fsMod.getFirestore(app), ...authMod, ...fsMod };
-    /* Redirect sign-in (not popup): popup relies on a cross-site auth iframe
-       on github.io and fails with auth/internal-error under third-party
-       cookie partitioning. Local persistence keeps the session across the
-       Google redirect round-trip and page reloads. */
+    /* GIS credential sign-in (see GOOGLE_CLIENT_ID): no authDomain
+       iframe/redirect. Local persistence keeps the Firebase session
+       across page reloads. */
     await fb.setPersistence(fb.auth, fb.browserLocalPersistence).catch(() => {});
-    try {
-      await fb.getRedirectResult(fb.auth);
-    } catch (e) {
-      authRedirectError = e;
-    }
     fb.onAuthStateChanged(fb.auth, async (user) => {
       if (unsubProfile) { unsubProfile(); unsubProfile = null; }
       authUser = user; authProfile = null;
       if (!user) {
         leaveApproved("login");
-        if (authRedirectError) {
-          authMsg("Sign-in failed: " + (authRedirectError.code || "auth/error") +
-            (authRedirectError.message ? " — " + authRedirectError.message : ""), "error");
-          authRedirectError = null;
-        }
+        initGisButton();   // render official Google button in the login card
         return;
       }
       authShow("loading");
@@ -3413,37 +3471,22 @@ async function initAuth() {
     $("#auth-retry").classList.remove("hidden");
   }
 }
-$("#google-signin").addEventListener("click", async () => {
-  if (signInBusy) return;               // prevent double click / double redirect
-  if (!fb) { initAuth(); return; }
-  signInBusy = true;
-  const btn = $("#google-signin");
-  const original = btn.innerHTML;
-  btn.disabled = true;
-  btn.setAttribute("aria-busy", "true");
-  btn.textContent = "Redirecting to Google\u2026";
-  authMsg("");
-  try {
-    await fb.setPersistence(fb.auth, fb.browserLocalPersistence).catch(() => {});
-    const provider = new fb.GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: "select_account" });
-    await fb.signInWithRedirect(fb.auth, provider);
-    /* Page navigates to Google; result handled by getRedirectResult on return. */
-  } catch (e) {
-    signInBusy = false;
-    btn.disabled = false;
-    btn.removeAttribute("aria-busy");
-    btn.innerHTML = original;
-    authMsg("Sign-in failed: " + (e.code || "auth/error") +
-      (e.message ? " \u2014 " + e.message : ""), "error");
-  }
-});
 document.querySelectorAll(".auth-signout").forEach((b) =>
-  b.addEventListener("click", () => { if (fb) fb.signOut(fb.auth); }));
+  b.addEventListener("click", () => {
+    window.google?.accounts?.id?.disableAutoSelect?.();
+    if (fb) fb.signOut(fb.auth);
+  }));
 $("#sign-out").addEventListener("click", async () => {
   if (unlocked) lock();
   authApproved = false;
+  window.google?.accounts?.id?.disableAutoSelect?.();
   if (fb) await fb.signOut(fb.auth).catch(() => {});
 });
 $("#auth-retry").addEventListener("click", initAuth);
+let gisResizeTimer = null;
+window.addEventListener("resize", () => {
+  if (!fb || authUser || $("#auth-login").classList.contains("hidden")) return;
+  clearTimeout(gisResizeTimer);
+  gisResizeTimer = setTimeout(initGisButton, 250);
+});
 initAuth();
