@@ -1,7 +1,7 @@
 "use strict";
 const $ = (s) => document.querySelector(s);
 /* Same localStorage keys as the previous version, so an existing PIN/webhook on a device carries over. */
-const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style", accountBalance: "sc_account_balance", sections: "sc_sections", sectionsV2: "sc_sections_defaults_v2", rgTab: "sc_rg_tab", feedSources: "sc_feed_sources" };
+const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style", accountBalance: "sc_account_balance", sections: "sc_sections", sectionsV2: "sc_sections_defaults_v2", rgTab: "sc_rg_tab", feedSources: "sc_feed_sources", feedSource: "sc_feed_source" };
 const BLOCKED = new Set(["GBPUSD", "USDJPY"]); // data-only on IQ, never send
 const TF_MS = { "1m": 60e3, "5m": 300e3, "15m": 900e3, "1h": 3600e3, "4h": 14400e3, "1d": 86400e3, "1w": 604800e3 };
 
@@ -211,6 +211,7 @@ function lock() {
   for (const id of ["#positions", "#journal", "#signal-reasons", "#preview", "#hit-notices"]) {
     const el = $(id); if (el) el.innerHTML = "";
   }
+  cancelFeedRetry(); setFeedLoading(false);
   mode = "MANUAL"; renderMode();   // AUTO always stops on lock
   clearInterval(refreshTimer); clearInterval(priceTimer); clearInterval(clockTimer); clearTimeout(relockTimer); clearTimeout(customTimer);
   chartCandles = []; signal = { verdict: "NO TRADE", pair: "", entry: null, R: null, side: null, style: selectedStyle, zones: [], extraLines: [] };
@@ -390,7 +391,7 @@ async function fetchBinance(pair, tf) {
   if (!Array.isArray(d)) throw new Error("no candles");
   return cleanCandles(d.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] })));
 }
-/* ---------- Feed sources (checkboxes, priority left-to-right) ----------
+/* ---------- Feed source (single-select radio chips) ----------
    Verified public + CORS 2026-12-22: Hyperliquid (all 48 pairs), Binance
    data-api.binance.vision (crypto), Kraken (crypto + EURUSD + XAUT gold
    token proxy), Coinbase (crypto, no 4h/1w granularity). Bybit excluded:
@@ -403,26 +404,93 @@ const FEED_SOURCES = [
   { id: "coinbase", label: "Coinbase", note: "crypto" },
   { id: "bybit", label: "Bybit", note: "crypto · may be geo-blocked" },
 ];
-function loadFeedSources() {
+function sourceLabel(id) { const f = FEED_SOURCES.find((x) => x.id === id); return f ? f.label : id; }
+/* Single-select: exactly one source drives chart/signal/scan/poll.
+   Migrates the old multi-select array (sc_feed_sources) to its first entry. */
+function loadFeedSource() {
   try {
+    const one = localStorage.getItem(LS.feedSource);
+    if (FEED_SOURCES.some((x) => x.id === one)) return one;
     const v = JSON.parse(localStorage.getItem(LS.feedSources) || "null");
     if (Array.isArray(v)) {
-      const ok = FEED_SOURCES.map((x) => x.id).filter((id) => v.includes(id));
-      if (ok.length) return ok;
+      const first = v.find((id) => FEED_SOURCES.some((x) => x.id === id));
+      if (first) { safeSet(LS.feedSource, first); return first; }
     }
   } catch {}
-  return FEED_SOURCES.map((x) => x.id);
+  return "hyperliquid";
 }
-let feedSources = loadFeedSources();
-function setFeedSources(ids) {
-  const ok = FEED_SOURCES.map((x) => x.id).filter((id) => ids.includes(id));
-  if (!ok.length) return false;   // at least one source must stay checked
-  feedSources = ok;
-  safeSet(LS.feedSources, JSON.stringify(ok));
+let feedSource = loadFeedSource();
+function setFeedSource(id) {
+  if (!FEED_SOURCES.some((x) => x.id === id)) return false;
+  const changed = id !== feedSource;
+  feedSource = id;
+  safeSet(LS.feedSource, id);
+  safeSet(LS.feedSources, JSON.stringify([id]));   // keep legacy key in sync
   candleCache.clear();
-  scanAt = 0;
-  renderFeedSources();
+  scanAt = 0; scanResults = {}; rankCache = {};
+  cancelFeedRetry(); feedRetry.attempt = 0;
+  renderFeedSources(); renderRankings();
+  if (changed && unlocked) loadAll();   // immediate reload with loading state
   return true;
+}
+/* Does this source carry the pair at all? (tf only matters for Coinbase,
+   whose 4h/1w are aggregated from 1h/1d, so pair-level is enough.) */
+function sourceHasPair(sourceId, pair) {
+  if (sourceId === "hyperliquid") return Boolean(feedFor(pair));
+  if (sourceId === "binance" || sourceId === "bybit") return CRYPTO.has(pair);
+  if (sourceId === "kraken") return CRYPTO.has(pair) || ["EURUSD", "AUDUSD", "USDCAD", "XAUUSD"].includes(pair);
+  if (sourceId === "coinbase") return CRYPTO.has(pair) && pair !== "KPEPEUSD";
+  return false;
+}
+function unavailableError(pair, sourceId) {
+  const e = new Error(`${pair} not on ${sourceLabel(sourceId)}`);
+  e.unavailable = true; e.pair = pair; e.sourceId = sourceId;
+  return e;
+}
+/* ---------- Feed loading spinner + auto-retry with backoff ----------
+   Attempts: 3s, 6s, 12s, then every 30s. HTTP 429 backs off harder
+   (15s, 30s, 60s…) with a visible countdown. Generation-guarded: lock,
+   hide, pair change or source change cancels pending retries. */
+const feedRetry = { attempt: 0, timer: null, tick: null, gen: 0 };
+function retryDelayMs(attempt, is429) {
+  if (is429) return Math.min(60000, 15000 * Math.pow(2, Math.max(0, attempt - 1)));
+  return [3000, 6000, 12000][attempt - 1] || 30000;
+}
+function setFeedLoading(on, text) {
+  const el = $("#feed-loading");
+  if (el) {
+    el.classList.toggle("hidden", !on);
+    if (on && text) $("#feed-loading-text").textContent = text;
+  }
+  const banner = $("#signal-banner");
+  if (banner) banner.classList.toggle("feed-loading-on", Boolean(on));
+  const v = $("#verdict");
+  if (v) v.classList.toggle("verdict-loading", Boolean(on));
+}
+function cancelFeedRetry() {
+  feedRetry.gen++;
+  clearTimeout(feedRetry.timer); clearInterval(feedRetry.tick);
+  feedRetry.timer = feedRetry.tick = null;
+}
+function scheduleFeedRetry(pair, err) {
+  cancelFeedRetry();
+  const gen = feedRetry.gen, src = feedSource, sess = sessionGen;
+  feedRetry.attempt++;
+  const is429 = /429/.test(feedErr(err));
+  const delay = retryDelayMs(feedRetry.attempt, is429);
+  const until = Date.now() + delay;
+  const label = () => {
+    const left = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    setFeedLoading(true, `${is429 ? "Rate limit (429)" : "Feed error"} — retrying… attempt ${feedRetry.attempt} in ${left}s`);
+  };
+  label();
+  feedRetry.tick = setInterval(() => { if (gen === feedRetry.gen) label(); }, 500);
+  feedRetry.timer = setTimeout(() => {
+    clearInterval(feedRetry.tick);
+    if (gen !== feedRetry.gen || !unlocked || document.hidden) return;
+    if (sess !== sessionGen || feedSource !== src || selectedPair() !== pair) return;
+    loadAll(true);
+  }, delay);
 }
 /* Simplified original brand-style marks (inline SVG, CSP/offline safe —
    no hotlinked logo files). */
@@ -435,28 +503,25 @@ const SOURCE_ICONS = {
 };
 function renderFeedSources() {
   const box = $("#feed-sources"); if (!box) return;
-  box.innerHTML = `<span class="fs-label">Feed sources</span><span class="fs-chips">` +
-    FEED_SOURCES.map((src, i) => {
-      const on = feedSources.includes(src.id);
-      return `<label class="fs-chip${on ? " on" : ""}" title="${esc(src.label)} — ${esc(src.note)} · priority ${i + 1}">
-        <input type="checkbox" data-feed-source="${src.id}" ${on ? "checked" : ""} aria-label="${esc(src.label)} feed">
+  box.innerHTML = `<span class="fs-label">Feed source</span><span class="fs-chips" role="radiogroup" aria-label="Feed source (one only)">` +
+    FEED_SOURCES.map((src) => {
+      const on = feedSource === src.id;
+      return `<label class="fs-chip${on ? " on" : ""}" title="${esc(src.label)} — ${esc(src.note)}">
+        <input type="radio" name="feed-source" data-feed-source="${src.id}" ${on ? "checked" : ""} aria-label="${esc(src.label)} feed">
         <span class="fs-icon">${SOURCE_ICONS[src.id] || ""}</span>
         <span class="fs-name">${esc(src.label)}</span>
-        <span class="fs-prio" title="Priority ${i + 1}">${i + 1}</span>
         <span class="fs-check-badge" aria-hidden="true">✓</span>
       </label>`;
-    }).join("") + `</span><span class="fs-note">priority 1→5 · gold/equities/indices Hyperliquid-only</span>`;
-  box.querySelectorAll("[data-feed-source]").forEach((cb) => cb.addEventListener("change", () => {
-    const ids = [...box.querySelectorAll("[data-feed-source]:checked")].map((x) => x.dataset.feedSource);
-    if (!setFeedSources(ids)) { renderFeedSources(); return; }  // last one stays
-    if (unlocked) loadAll();
+    }).join("") + `</span><span class="fs-note">one source only · gold/equities/indices Hyperliquid-only</span>`;
+  box.querySelectorAll("[data-feed-source]").forEach((rb) => rb.addEventListener("change", () => {
+    if (rb.checked) setFeedSource(rb.dataset.feedSource);
   }));
 }
 const KRAKEN_SYM = { BTCUSD: "XBTUSD", DOGEUSD: "XDGUSD", XAUUSD: "XAUTUSD", KPEPEUSD: "PEPEUSD" };
 const KRAKEN_TF = { "1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440, "1w": 10080 };
 async function fetchKraken(pair, tf) {
-  const sym = KRAKEN_SYM[pair] || (CRYPTO.has(pair) || pair === "EURUSD" ? pair : null);
-  if (!sym) throw new Error("pair not on Kraken");
+  const sym = KRAKEN_SYM[pair] || (CRYPTO.has(pair) || ["EURUSD", "AUDUSD", "USDCAD"].includes(pair) ? pair : null);
+  if (!sym) throw unavailableError(pair, "kraken");
   const res = await fetchWithTimeout(
     `https://api.kraken.com/0/public/OHLC?pair=${encodeURIComponent(sym)}&interval=${KRAKEN_TF[validTF(tf)]}`, {}, 10000);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -470,9 +535,21 @@ async function fetchKraken(pair, tf) {
 }
 const COINBASE_TF = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "1d": 86400 };  // no 4h/1w
 async function fetchCoinbase(pair, tf) {
-  if (!CRYPTO.has(pair) || pair === "KPEPEUSD") throw new Error("pair not on Coinbase");
-  const gran = COINBASE_TF[validTF(tf)];
-  if (!gran) throw new Error(`${tf} not on Coinbase`);
+  if (!CRYPTO.has(pair) || pair === "KPEPEUSD") throw unavailableError(pair, "coinbase");
+  tf = validTF(tf);
+  /* Coinbase has no 4h/1w granularity: aggregate 1h->4h and 1d->1w so the
+     single selected source can still drive chart + 15m/1h/4h signal. */
+  if (tf === "4h" || tf === "1w") {
+    const base = await fetchCoinbase(pair, tf === "4h" ? "1h" : "1d");
+    const step = tf === "4h" ? 4 * 3600e3 : 7 * 86400e3, out = [];
+    for (const c of base) {
+      const bucket = Math.floor(c.t / step) * step, last = out[out.length - 1];
+      if (last && last.t === bucket) { last.h = Math.max(last.h, c.h); last.l = Math.min(last.l, c.l); last.c = c.c; last.v += c.v; }
+      else out.push({ t: bucket, o: c.o, h: c.h, l: c.l, c: c.c, v: c.v });
+    }
+    return cleanCandles(out);
+  }
+  const gran = COINBASE_TF[tf];
   const sym = pair.slice(0, -3) + "-USD";
   const res = await fetchWithTimeout(
     `https://api.exchange.coinbase.com/products/${encodeURIComponent(sym)}/candles?granularity=${gran}`, {}, 10000);
@@ -484,7 +561,7 @@ async function fetchCoinbase(pair, tf) {
 }
 const BYBIT_TF = { "1m": "1", "5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "D", "1w": "W" };
 async function fetchBybit(pair, tf) {
-  if (!CRYPTO.has(pair)) throw new Error("pair not on Bybit");
+  if (!CRYPTO.has(pair)) throw unavailableError(pair, "bybit");
   const sym = BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT");
   const res = await fetchWithTimeout(
     `https://api.bybit.com/v5/market/kline?category=spot&symbol=${encodeURIComponent(sym)}&interval=${BYBIT_TF[validTF(tf)]}&limit=320`, {}, 10000);
@@ -498,7 +575,7 @@ async function fetchBybit(pair, tf) {
 async function fetchFromSource(sourceId, pair, tf, count) {
   if (sourceId === "hyperliquid") {
     const feed = feedFor(pair);
-    if (!feed) throw new Error("no Hyperliquid feed");
+    if (!feed) throw unavailableError(pair, "hyperliquid");
     try { return { candles: await fetchHL(feed.coin, tf, count), label: feed.label, source: sourceId }; }
     catch (e1) {
       if (/429/.test(feedErr(e1))) throw e1;
@@ -507,7 +584,7 @@ async function fetchFromSource(sourceId, pair, tf, count) {
     }
   }
   if (sourceId === "binance") {
-    if (!CRYPTO.has(pair)) throw new Error("pair not on Binance");
+    if (!CRYPTO.has(pair)) throw unavailableError(pair, "binance");
     return { candles: await fetchBinance(pair, tf),
       label: `Binance ${BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT")}`, source: sourceId };
   }
@@ -529,21 +606,12 @@ const candleCache = new Map();   // pair|tf -> {at, promise, count} dedupes load
 function fetchCandles(pair, tf, opts = {}) {
   tf = validTF(tf);
   const count = opts.count || 320, maxAge = opts.maxAge ?? 25000;
-  const key = pair + "|" + tf + "|" + feedSources.join(","), hit = candleCache.get(key);
+  const key = pair + "|" + tf + "|" + feedSource, hit = candleCache.get(key);
   if (hit && Date.now() - hit.at < maxAge && hit.count >= count) return hit.promise;
-  const promise = (async () => {
-    const errors = [];
-    for (const sourceId of feedSources) {   // priority order; first that has the pair wins
-      try {
-        const r = await fetchFromSource(sourceId, pair, tf, count);
-        if (errors.length) r.label += ` (fallback — ${errors[0]})`;
-        return r;
-      } catch (e) {
-        errors.push(`${sourceId}: ${feedErr(e)}`);
-      }
-    }
-    throw new Error(errors.join("; ") || "no feed source checked");
-  })();
+  /* Exactly one selected source — no silent fallback to other sources. */
+  const promise = sourceHasPair(feedSource, pair)
+    ? fetchFromSource(feedSource, pair, tf, count)
+    : Promise.reject(unavailableError(pair, feedSource));
   candleCache.set(key, { at: Date.now(), promise, count });
   promise.catch(() => { if (candleCache.get(key)?.promise === promise) candleCache.delete(key); });
   return promise;
@@ -842,6 +910,7 @@ function flowRaw(byTF, book) {
   return { side, reasons, why, strength };
 }
 async function fetchOrderBook(pair, maxAgeMs = 60000) {
+  if (feedSource !== "hyperliquid") return null;   // book is Hyperliquid-only; never silently mix sources
   const cached = bookCache[pair];
   if (cached && Date.now() - cached.at < maxAgeMs) return cached.book;
   const feed = feedFor(pair);
@@ -1448,7 +1517,8 @@ window.addEventListener("resize", () => {
   resizeRaf = requestAnimationFrame(() => { if (unlocked) { drawChart(); drawPnlGraph(); } });
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && unlocked && Date.now() - lastPriceAt > 30000) { loadAll(); pollPrices(); }
+  if (document.hidden) { cancelFeedRetry(); setFeedLoading(false); return; }
+  if (unlocked && Date.now() - lastPriceAt > 30000) { loadAll(); pollPrices(); }
 });
 
 /* ---------- Load chart + signal ----------
@@ -1458,40 +1528,46 @@ document.addEventListener("visibilitychange", () => {
    weight/min/IP and candleSnapshot costs ~20+, so the 48-pair Top-10 scan
    is paced and always yields to this load. */
 let loadSeq = 0, loadFails = 0, loadRetryTimer = null, loadInFlight = false, lastFeedError = "";
-function showChartMsg(text, retry = false) {
+function showChartMsg(text, retry = false, switchToHL = false) {
   const el = $("#chart-msg");
   el.innerHTML = `<span>${esc(text)}</span>` +
+    (switchToHL ? ` <button type="button" id="chart-switch-hl" class="ghost small-btn">Switch to Hyperliquid</button>` : "") +
     (retry ? ` <button type="button" id="chart-retry" class="ghost small-btn">↻ Retry feed</button>` : "");
   el.classList.remove("hidden");
 }
 function hideChartMsg() { $("#chart-msg").classList.add("hidden"); }
 document.addEventListener("click", (e) => {
+  if (e.target.closest("#chart-switch-hl")) { setFeedSource("hyperliquid"); return; }
   if (e.target.closest("#chart-retry")) {
-    loadFails = 0;
+    loadFails = 0; feedRetry.attempt = 0; cancelFeedRetry();
     /* bust cached failures so Retry really refetches */
     for (const k of [...candleCache.keys()]) if (k.startsWith(selectedPair() + "|")) candleCache.delete(k);
     loadAll();
   }
 });
-async function loadAll() {
+async function loadAll(isRetry = false) {
   if (!unlocked) return;
   chartTF = validTF(chartTF);
   const pair = selectedPair(), seq = ++loadSeq;
+  if (!isRetry) { cancelFeedRetry(); feedRetry.attempt = 0; }
   loadInFlight = true;
+  setFeedLoading(true, `Loading ${pair || ""} · ${sourceLabel(feedSource)}…`);
   try {
     $("#manual-pair").textContent = pair ? `Pair: ${pair} (selected at the top)` : "Select a pair at the top.";
     renderPreview();
-    if (!pair) { showChartMsg("Type a custom pair above, e.g. NVDAUSD."); return; }
+    if (!pair) { setFeedLoading(false); showChartMsg("Type a custom pair above, e.g. NVDAUSD."); return; }
     if (BLOCKED.has(pair)) {
       chartCandles = []; drawChart();
       showChartMsg(`${pair} is data-only on IQ — chart/signal unavailable and sending is blocked.`);
       styleResults = {}; stylePair = ""; lastSignalData = null; renderStyleBar();
       renderSignal({ verdict: "NO TRADE", side: null, pair, entry: null, R: null, style: selectedStyle, reasons: [], why: `${pair} cannot be sent to IQ.` }, "—");
       priceHeader(null, pair); $("#feed-label").textContent = "";
+      setFeedLoading(false);
       return;
     }
-    const knownNoFeed = KNOWN_PAIRS.has(pair) && !FEEDS[pair];
-    if (knownNoFeed) throw new Error("no feed");
+    /* Pair not carried by the one selected source: clear message + one-tap
+       switch, no retry loop (retrying cannot fix a missing market). */
+    if (!sourceHasPair(feedSource, pair)) throw unavailableError(pair, feedSource);
     /* 1) chart TF first — draw as soon as it lands */
     let chartRes = null, chartErr = null;
     try { chartRes = await fetchCandles(pair, chartTF); }
@@ -1535,13 +1611,10 @@ async function loadAll() {
         reasons: [{ text: `Some timeframes failed (${tfErrors.join("; ") || "unknown"}) — retrying`, cls: "down" }],
         why: "Partial feed — chart live, no signal computed." }, label);
       renderFavorites(); renderPositions();
-      if (++loadFails <= 3) {
-        clearTimeout(loadRetryTimer);
-        loadRetryTimer = setTimeout(() => { if (unlocked && selectedPair() === pair) loadAll(); }, 10000);
-      }
+      scheduleFeedRetry(pair, new Error(tfErrors.join("; ") || "partial feed"));
       return;
     }
-    loadFails = 0; lastFeedError = "";
+    loadFails = 0; lastFeedError = ""; feedRetry.attempt = 0; cancelFeedRetry(); setFeedLoading(false);
     const book = await fetchOrderBook(pair, styleNeedsBook(selectedStyle) ? 25000 : 60000);
     if (seq !== loadSeq || !unlocked) return;
     lastSignalData = { pair, byTF, label };
@@ -1558,31 +1631,33 @@ async function loadAll() {
     }
   } catch (err) {
     if (seq !== loadSeq || !unlocked) return;
-    const knownNoFeed = KNOWN_PAIRS.has(pair) && !FEEDS[pair];
+    const unavailable = Boolean(err && err.unavailable) || !sourceHasPair(feedSource, pair);
     lastFeedError = feedErr(err);
     /* keep last good candles on screen if we have them for this pair */
     if (!chartCandles.length) drawChart();
-    showChartMsg(knownNoFeed
-      ? `${pair} has no public feed — chart/signal unavailable. Manual sender below still works.`
-      : `Feed unavailable for ${pair} (${lastFeedError}). ${/429/.test(lastFeedError) ? "Hyperliquid rate limit — wait ~1 min, then Retry." : "Check connection, then Retry."} Manual sender still works.`,
-      !knownNoFeed);
+    if (unavailable) {
+      cancelFeedRetry(); feedRetry.attempt = 0; setFeedLoading(false);
+      showChartMsg(`${pair} not on ${sourceLabel(feedSource)} — select Hyperliquid for this pair. Manual sender still works.`,
+        false, feedSource !== "hyperliquid");
+    } else {
+      showChartMsg(`Feed unavailable for ${pair} on ${sourceLabel(feedSource)} (${lastFeedError}). Auto-retrying… Manual sender still works.`, true);
+    }
     const fl = $("#feed-label");
-    fl.textContent = knownNoFeed ? "No feed" : `Feed error: ${lastFeedError}`;
-    fl.title = `Feed: unavailable (${lastFeedError})`;
+    fl.textContent = unavailable ? `${pair} not on ${sourceLabel(feedSource)}` : `Feed error: ${lastFeedError}`;
+    fl.title = `Feed: ${sourceLabel(feedSource)} unavailable (${lastFeedError})`;
     if (!chartCandles.length) priceHeader(null, pair);
     styleResults = {}; stylePair = ""; lastSignalData = null; renderStyleBar();
     renderSignal({ verdict: "NO TRADE", side: null, pair, entry: null, R: null, style: selectedStyle,
-      reasons: [{ text: knownNoFeed ? "No public feed for this pair — manual send only"
-        : `Feed error: ${lastFeedError} — retrying automatically`, cls: "down" }],
-      why: knownNoFeed ? "No public feed — manual send only." : "Feed hiccup — retrying…" }, "unavailable");
-    if (!knownNoFeed && ++loadFails <= 3) {
-      clearTimeout(loadRetryTimer);
-      const wait = /429/.test(lastFeedError) ? 30000 : 8000;
-      loadRetryTimer = setTimeout(() => { if (unlocked && selectedPair() === pair) loadAll(); }, wait);
-    }
+      reasons: [{ text: unavailable ? `${pair} not on ${sourceLabel(feedSource)} — select Hyperliquid`
+        : `Feed error: ${lastFeedError} — auto-retrying`, cls: "down" }],
+      why: unavailable ? `Not on ${sourceLabel(feedSource)}.` : "Feed hiccup — auto-retrying…" }, "unavailable");
+    if (!unavailable) scheduleFeedRetry(pair, err);
     renderFavorites(); renderPositions();
   } finally {
-    if (seq === loadSeq) loadInFlight = false;
+    if (seq === loadSeq) {
+      loadInFlight = false;
+      if (!feedRetry.timer) setFeedLoading(false);
+    }
   }
 }
 $("#pair").addEventListener("change", () => {
@@ -2335,7 +2410,7 @@ $("#pnl-chart").addEventListener("pointerleave", () => $("#pnl-tip").classList.a
 let pollBusy = false;
 async function pollPrices() {
   if (!unlocked || pollBusy) return;
-  if (!feedSources.includes("hyperliquid")) return;   // 5s mids are Hyperliquid-only; candles refresh 30s
+  if (feedSource !== "hyperliquid") return;   // 5s mids are Hyperliquid-only; candles refresh 30s
   pollBusy = true;
   const pairAtStart = selectedPair(), seqAtStart = loadSeq, sess = sessionGen;
   try {
@@ -2481,7 +2556,7 @@ $("#levels-toggle").addEventListener("click", () => {
    Honest label: open a pair for the full 15m/1h/4h signal in the selected
    style. Auto-rescan at most every 5 min; Refresh button rescans anytime.
    Concurrency-limited so the page never blocks; partial results render live. */
-const SCAN_PAIRS = ALL_PAIRS.filter((p) => FEEDS[p] && !BLOCKED.has(p));   // 48
+function scanPairs() { return ALL_PAIRS.filter((p) => !BLOCKED.has(p) && sourceHasPair(feedSource, p)); }
 const SCAN_CONCURRENCY = 3, SCAN_RESCAN_MS = 5 * 60 * 1000;
 let scanResults = {}, scanAt = 0, scanBusy = false, scanDone = 0, scanFailed = 0;
 
@@ -2567,24 +2642,25 @@ async function rankMarkets(force = false) {
   const sess = sessionGen;
   renderRankings();
   try {
-    const mids = await fetchAllMids().catch(() => ({}));
+    const mids = feedSource === "hyperliquid" ? await fetchAllMids().catch(() => ({})) : {};
     let lastRender = 0, rateLimited = 0;
     /* Paced chunks: 48 candleSnapshots at ~22 weight each = ~1,050 of the
        1,200 weight/min IP budget. Bursting them (old: 8 at once) 429'd the
        tail of the scan AND the chart/signal on the next refresh. Chunks of
        6 with a pause keep scan weight ~500/min, leaving room for chart,
        signal, order book and the 5s price poll. Results render per chunk. */
-    const CHUNK = 6, PAUSE_MS = 7000;
-    for (let start = 0; start < SCAN_PAIRS.length; start += CHUNK) {
+    const CHUNK = 6, PAUSE_MS = feedSource === "hyperliquid" ? 7000 : 1500;
+    const pairs = scanPairs();
+    for (let start = 0; start < pairs.length; start += CHUNK) {
       if (!unlocked || sess !== sessionGen) break;
-      if (rateLimited >= 3) { scanDone = SCAN_PAIRS.length; break; }  // stop feeding a 429
-      const chunk = SCAN_PAIRS.slice(start, start + CHUNK);
+      if (rateLimited >= 3) { scanDone = scanPairs().length; break; }  // stop feeding a 429
+      const chunk = pairs.slice(start, start + CHUNK);
       await mapPool(chunk, SCAN_CONCURRENCY, async (pair) => {
         if (!unlocked || sess !== sessionGen) return;
         try {
           const { candles } = await fetchCandles(pair, "1h", { count: 160, maxAge: 300000 });
           const feed = FEEDS[pair];
-          const mid = feed && mids[feed.coin] != null ? +mids[feed.coin] : null;
+          const mid = feedSource === "hyperliquid" && feed && mids[feed.coin] != null ? +mids[feed.coin] : null;
           const r = scoreScanPair(pair, candles, mid);
           if (!r) throw new Error("not enough data");
           scanResults[pair] = r;
@@ -2597,12 +2673,12 @@ async function rankMarkets(force = false) {
         }
         scanDone++;
         const now = Date.now();
-        if (unlocked && (scanDone === SCAN_PAIRS.length || now - lastRender > 300)) {
+        if (unlocked && (scanDone === scanPairs().length || now - lastRender > 300)) {
           lastRender = now; renderRankings();
         }
       });
       renderRankings(); renderFavorites();
-      if (start + CHUNK < SCAN_PAIRS.length && unlocked && sess === sessionGen) {
+      if (start + CHUNK < pairs.length && unlocked && sess === sessionGen) {
         /* pause between chunks; also yield while a chart load is running */
         const until = Date.now() + PAUSE_MS;
         while (unlocked && sess === sessionGen && (Date.now() < until || loadInFlight))
@@ -2612,7 +2688,7 @@ async function rankMarkets(force = false) {
     if (unlocked && sess === sessionGen && rateLimited < 3) scanAt = Date.now();
     if (rateLimited >= 3) {
       const status = $("#scan-status");
-      if (status) status.textContent = "Scan paused — Hyperliquid rate limit (429). Chart/signal prioritized; tap Refresh in ~1 min.";
+      if (status) status.textContent = `Scan paused — ${sourceLabel(feedSource)} rate limit (429). Chart/signal prioritized; tap Refresh in ~1 min.`;
     }
   } finally {
     scanBusy = false;
@@ -2634,21 +2710,23 @@ function renderRankings() {
   const favs = favorites().map((p) => rankCache[p] || { pair: p, verdict: "—", strength: 0,
     price: priceMap[p] || (favQuotes[p] && favQuotes[p].price) || null,
     changePct: favQuotes[p] ? favQuotes[p].changePct : null,
-    reason: FEEDS[p] ? "scanning…" : "no feed — manual send only" });
+    reason: sourceHasPair(feedSource, p) ? "scanning…" : `not on ${sourceLabel(feedSource)}` });
   favEl.innerHTML = favs.length ? favs.map((r, i) => rankRow(r, i)).join("")
     : `<div class="empty">Tap ☆ on a pair to add favorites.</div>`;
   const ranked = topTradeable(scanResults, 10);
   topEl.innerHTML = ranked.length ? ranked.map(rankRow).join("")
-    : `<div class="empty">${scanBusy ? `Scanning ${scanDone}/${SCAN_PAIRS.length} pairs…` : "No scan yet — tap Refresh."}</div>`;
+    : `<div class="empty">${scanBusy ? `Scanning ${scanDone}/${scanPairs().length} pairs…` : "No scan yet — tap Refresh."}</div>`;
   const status = $("#scan-status");
   if (status) {
     const scanned = Object.keys(scanResults).length;
     status.textContent = scanBusy
-      ? `Scanning… ${scanDone}/${SCAN_PAIRS.length} pairs${scanFailed ? ` · ${scanFailed} failed` : ""}`
+      ? `Scanning… ${scanDone}/${scanPairs().length} pairs${scanFailed ? ` · ${scanFailed} failed` : ""}`
       : scanAt
-        ? `Scanned ${new Date(scanAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" })} · ${scanned}/${SCAN_PAIRS.length} pairs${scanFailed ? ` · ${scanFailed} failed` : ""} · auto-rescan 5 min`
+        ? `Scanned ${new Date(scanAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" })} · ${scanned}/${scanPairs().length} pairs${scanFailed ? ` · ${scanFailed} failed` : ""} · auto-rescan 5 min`
         : "Not scanned yet";
   }
+  const sub = $("#scan-sub-text");
+  if (sub) sub.textContent = `1h Initial scan · ${sourceLabel(feedSource)} · ${scanPairs().length} pairs — open a pair for the full 15m/1h/4h signal`;
   const note = $("#scan-style-note");
   if (note) note.textContent = selectedStyle !== "initial"
     ? ` · selected style (${styleLabel(selectedStyle)}) applies when you open a pair` : "";

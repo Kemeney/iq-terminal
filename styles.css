@@ -940,3 +940,11 @@ dialog{max-height:calc(100dvh - 2rem);overflow:auto}
 .fs-check-badge{display:none;position:absolute;top:-6px;right:-4px;width:1.05rem;height:1.05rem;border-radius:50%;background:var(--gold);color:#141005;font-size:.65rem;font-weight:900;place-items:center}
 .fs-chip.on .fs-check-badge{display:grid}
 @media (max-width:640px){.fs-chips{flex-wrap:nowrap;overflow-x:auto;max-width:100%;padding:.35rem .1rem;scrollbar-width:none}.fs-chips::-webkit-scrollbar{display:none}.fs-chip{flex:0 0 auto}}
+
+/* Feed loading spinner + retry pill (single-select source) */
+.feed-loading{position:absolute;top:.6rem;left:50%;transform:translateX(-50%);z-index:5;display:flex;align-items:center;gap:.5rem;padding:.4rem .8rem;border:1px solid var(--line2);border-radius:999px;background:rgba(10,14,21,.92);color:var(--text);font-size:.75rem;font-weight:600;white-space:nowrap;max-width:94%}
+.feed-loading.hidden{display:none}
+.spinner{flex:0 0 auto;width:16px;height:16px;border-radius:50%;border:2px solid rgba(216,180,90,.25);border-top-color:var(--gold);animation:feedspin .8s linear infinite}
+@keyframes feedspin{to{transform:rotate(360deg)}}
+.verdict-loading{animation:pulse 1.1s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.spinner{animation-duration:2.4s}.verdict-loading{animation:none}}

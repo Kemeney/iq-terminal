@@ -13,9 +13,13 @@ and a manual Pair -> Short/Long/Close -> Leverage sender.
   gate must be normal, and price must not be overextended from 1h EMA21,
   else NO TRADE. Levels SL 1R / TP1 2R / TP2 4R, R = 1h ATR(14).
 - Chart: canvas candles, EMA21/EMA89, volume, last-price line, crosshair.
-  Feeds are public Hyperliquid candleSnapshot (xyz dex for GOLD/SILVER/EUR/
-  CL/XYZ100), Binance klines as crypto fallback. Pairs with no public feed
-  show "feed unavailable" and keep the manual sender working.
+  Feed source is single-select (icon chips): Hyperliquid (default, all 48
+  feed pairs), Binance, Kraken, Coinbase or Bybit (crypto; Kraken also
+  EUR/AUD/CAD + gold-token proxy). Exactly one source drives chart, signal,
+  scan and price poll — no silent fallback. A pair the selected source does
+  not carry shows e.g. "XAUUSD not on Binance" with a one-tap switch to
+  Hyperliquid. Feed loads show a spinner and auto-retry with backoff
+  (3s/6s/12s, then 30s; longer with countdown on HTTP 429).
 - Payload: {pair, side, leverage, target_leverage}. No source field.
   Leverage >0 to 0.25x, default 0.10x. GBPUSD/USDJPY blocked (data-only).
 - Webhook URL is pasted once and stored only in the browser (localStorage),
