@@ -726,3 +726,34 @@ html,body{overflow-x:clip;max-width:100%}
   .settings-panel .settings:last-of-type{margin-bottom:2.4rem}
   .site-footer{padding:1.6rem 1rem calc(4.5rem + env(safe-area-inset-bottom,0px))}
 }
+
+/* ---------- v9: two-row header — title, then controls ---------- */
+.topbar{
+  flex-direction:column;align-items:stretch;gap:.55rem;
+  padding:.7rem .85rem .65rem;
+}
+.brand-row{display:flex;align-items:center;min-width:0}
+.brand{gap:.65rem;margin-right:0;min-width:0}
+.brand-icon{width:42px;height:42px;border-radius:11px}
+.brand .title{
+  display:block;font-size:clamp(1.3rem,2.6vw,1.65rem);font-weight:900;
+  letter-spacing:.01em;line-height:1.1;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;
+}
+.controls-row{
+  display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;min-width:0;
+}
+.controls-row .info-btn{margin-left:auto}
+.pin-name{font-size:clamp(1.25rem,6vw,1.55rem);line-height:1.15}
+@media(max-width:680px){
+  .topbar{gap:.45rem;padding:.6rem .6rem .55rem}
+  .brand-icon{width:36px;height:36px;border-radius:10px}
+  .brand{gap:.55rem}
+  .brand .title{display:block;font-size:1.18rem}
+  .controls-row{gap:.42rem}
+  .controls-row #custom-pair{width:9rem}
+}
+@media(max-width:400px){
+  .brand .title{font-size:1.05rem}
+  .controls-row{gap:.35rem}
+}
