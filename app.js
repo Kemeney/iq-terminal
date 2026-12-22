@@ -59,7 +59,7 @@ let graphMode = "growth", graphPoints = [];
 const _now = new Date(); let calCursor = { y: _now.getFullYear(), m: _now.getMonth() }, calSelected = null;
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const fin = (v, fb = null) => { const n = Number(v); return Number.isFinite(n) ? n : fb; };
+const fin = (v, fb = null) => { if (v === null || v === undefined || v === "") return fb; const n = Number(v); return Number.isFinite(n) ? n : fb; };
 const PAIR_RE = /^[A-Z0-9]{3,14}$/;
 let sessionGen = 0;   // bumped on lock: async completions from before lock must not write state
 function safeSet(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } }
@@ -99,9 +99,12 @@ function setAccountBalance(v) {
   return true;
 }
 function selectedPair() {
-  const v = $("#pair").value;
+  const sel = $("#pair");
+  let v = sel ? sel.value : "";
+  if (v !== "__custom" && !KNOWN_PAIRS.has(v)) { v = "XAUUSD"; if (sel) sel.value = v; }
   return (v === "__custom" ? $("#custom-pair").value : v).trim().toUpperCase();
 }
+function validTF(tf) { return Object.prototype.hasOwnProperty.call(TF_MS, tf) ? tf : "15m"; }
 function fmt(n, pair = "") {
   if (n == null || !isFinite(n)) return "—";
   const d = Math.abs(n) >= 1000 ? 2 : Math.abs(n) >= 10 ? 3 : 5;
@@ -185,9 +188,12 @@ function showApp() {
   unlocked = true;
   $("#pin-gate").classList.add("hidden");
   $("#app").classList.remove("hidden");
-  armRelock(); syncPairBtn(); renderAccountBalance(); renderWebhook(); renderPreview(); renderMode(); renderStyleBar(); renderFavorites(); renderPositions();
-  loadAll();
-  setTimeout(() => { if (unlocked) rankMarkets(); }, 1500); // scan after selected pair loads, so it cannot starve the signal feed
+  armRelock();
+  for (const fn of [syncPairBtn, renderAccountBalance, renderWebhook, renderPreview, renderMode, renderStyleBar, renderFavorites, renderPositions]) {
+    try { fn(); } catch (e) { console.error("render failed", fn.name, e); }
+  }
+  requestAnimationFrame(() => { if (unlocked) loadAll(); }); // after unhide layout, so canvas has real size
+  setTimeout(() => { if (unlocked && !loadInFlight) rankMarkets(); }, 6000); // scan last: it must never starve chart/signal
   clearInterval(refreshTimer);
   refreshTimer = setInterval(() => { if (unlocked && !document.hidden) loadAll(); }, 30000);
   clearInterval(priceTimer);
@@ -343,6 +349,19 @@ function feedFor(pair) {
   return null;
 }
 const fetchTimeout = (ms) => { try { return AbortSignal.timeout(ms); } catch { return undefined; } };
+/* AbortController timeout (AbortSignal.timeout is missing on older Safari,
+   where a hung fetch would leave the chart blank forever). */
+function fetchWithTimeout(url, opts = {}, ms = 12000) {
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
+  return fetch(url, { ...opts, signal: ctrl ? ctrl.signal : opts.signal })
+    .finally(() => { if (timer) clearTimeout(timer); });
+}
+const feedErr = (e) => {
+  if (!e) return "unknown error";
+  if (e.name === "AbortError") return "timeout";
+  return String(e.message || e).slice(0, 80);
+};
 function cleanCandles(rows) {
   const out = rows.filter((c) => c && [c.t, c.o, c.h, c.l, c.c].every((x) => Number.isFinite(x)) &&
     c.o > 0 && c.h > 0 && c.l > 0 && c.c > 0 && c.h >= c.l)
@@ -351,47 +370,51 @@ function cleanCandles(rows) {
   if (out.length < 30) throw new Error("no candles");
   return out;
 }
-async function fetchHL(coin, tf) {
+async function fetchHL(coin, tf, count = 320) {
+  tf = validTF(tf);
   const now = Date.now();
-  const res = await fetch("https://api.hyperliquid.xyz/info", {
-    method: "POST", headers: { "Content-Type": "application/json" }, signal: fetchTimeout(12000),
-    body: JSON.stringify({ type: "candleSnapshot", req: { coin, interval: tf, startTime: now - TF_MS[tf] * 320, endTime: now } }),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const res = await fetchWithTimeout("https://api.hyperliquid.xyz/info", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "candleSnapshot", req: { coin, interval: tf, startTime: now - TF_MS[tf] * count, endTime: now } }),
+  }, 12000);
+  if (!res.ok) throw new Error(res.status === 429 ? "HTTP 429 rate limit" : `HTTP ${res.status}`);
   const d = await res.json();
   if (!Array.isArray(d)) throw new Error("no candles");
   return cleanCandles(d.map((c) => ({ t: +c.t, o: +c.o, h: +c.h, l: +c.l, c: +c.c, v: +c.v })));
 }
 async function fetchBinance(pair, tf) {
   const sym = BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT");
-  const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=320`,
-    { signal: fetchTimeout(8000) });
+  const res = await fetchWithTimeout(`https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(validTF(tf))}&limit=320`, {}, 8000);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const d = await res.json();
   if (!Array.isArray(d)) throw new Error("no candles");
   return cleanCandles(d.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] })));
 }
-const candleCache = new Map();   // pair|tf -> {at, promise} dedupes load/quotes/scan/AUTO
-function fetchCandles(pair, tf) {
+const candleCache = new Map();   // pair|tf -> {at, promise, count} dedupes load/quotes/scan/AUTO
+function fetchCandles(pair, tf, opts = {}) {
+  tf = validTF(tf);
+  const count = opts.count || 320, maxAge = opts.maxAge ?? 25000;
   const key = pair + "|" + tf, hit = candleCache.get(key);
-  if (hit && Date.now() - hit.at < 20000) return hit.promise;
+  if (hit && Date.now() - hit.at < maxAge && hit.count >= count) return hit.promise;
   const promise = (async () => {
     const feed = feedFor(pair);
     if (!feed) throw new Error("no feed");
-    try { return { candles: await fetchHL(feed.coin, tf), label: feed.label }; }
+    try { return { candles: await fetchHL(feed.coin, tf, count), label: feed.label }; }
     catch (e1) {
-      /* one retry: mobile networks + parallel Top-10 scan can make a single
-         request time out even though the feed itself is fine */
+      /* Never retry a 429: Hyperliquid budget is 1,200 weight/min/IP and a
+         candleSnapshot costs ~20+ — retrying deepens the hole. One retry
+         only for timeouts/network hiccups. */
+      if (/429/.test(feedErr(e1))) throw e1;
       try {
         await new Promise((r) => setTimeout(r, 700));
-        return { candles: await fetchHL(feed.coin, tf), label: feed.label };
+        return { candles: await fetchHL(feed.coin, tf, count), label: feed.label };
       } catch (e) {
-        if (CRYPTO.has(pair)) return { candles: await fetchBinance(pair, tf), label: `Binance ${BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT")} (fallback)` };
+        if (CRYPTO.has(pair) && !/429/.test(feedErr(e))) return { candles: await fetchBinance(pair, tf), label: `Binance ${BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT")} (fallback)` };
         throw e;
       }
     }
   })();
-  candleCache.set(key, { at: Date.now(), promise });
+  candleCache.set(key, { at: Date.now(), promise, count });
   promise.catch(() => { if (candleCache.get(key)?.promise === promise) candleCache.delete(key); });
   return promise;
 }
@@ -694,10 +717,10 @@ async function fetchOrderBook(pair, maxAgeMs = 60000) {
   const feed = feedFor(pair);
   if (!feed) { bookCache[pair] = { book: null, at: Date.now() }; return null; }
   try {
-    const res = await fetch("https://api.hyperliquid.xyz/info", {
-      method: "POST", headers: { "Content-Type": "application/json" }, signal: fetchTimeout(8000),
+    const res = await fetchWithTimeout("https://api.hyperliquid.xyz/info", {
+      method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ type: "l2Book", coin: feed.coin }),
-    });
+    }, 8000);
     const book = res.ok ? parseBook(await res.json()) : null;
     bookCache[pair] = { book, at: Date.now() };
     return book;
@@ -1097,7 +1120,10 @@ function drawChart() {
   const canvas = $("#chart"), wrap = canvas.parentElement;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const W = wrap.clientWidth, H = wrap.clientHeight;
-  if (!W || !H) return;
+  if (!W || !H) {   // layout not ready (just unhidden/collapsed): retry next frame
+    if (!drawChart._retry) drawChart._retry = requestAnimationFrame(() => { drawChart._retry = 0; if (unlocked) drawChart(); });
+    return;
+  }
   canvas.width = W * dpr; canvas.height = H * dpr;
   const ctx = canvas.getContext("2d"); ctx.scale(dpr, dpr);
   ctx.fillStyle = "#0b0e14"; ctx.fillRect(0, 0, W, H);
@@ -1295,54 +1321,97 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && unlocked && Date.now() - lastPriceAt > 30000) { loadAll(); pollPrices(); }
 });
 
-/* ---------- Load chart + signal ---------- */
-let loadSeq = 0, loadFails = 0, loadRetryTimer = null;
+/* ---------- Load chart + signal ----------
+   Chart timeframe loads FIRST and draws immediately; signal timeframes
+   follow. (Before, the chart waited for all TFs + retries, so one slow or
+   rate-limited request left a blank chart.) Hyperliquid budget is 1,200
+   weight/min/IP and candleSnapshot costs ~20+, so the 48-pair Top-10 scan
+   is paced and always yields to this load. */
+let loadSeq = 0, loadFails = 0, loadRetryTimer = null, loadInFlight = false, lastFeedError = "";
+function showChartMsg(text, retry = false) {
+  const el = $("#chart-msg");
+  el.innerHTML = `<span>${esc(text)}</span>` +
+    (retry ? ` <button type="button" id="chart-retry" class="ghost small-btn">↻ Retry feed</button>` : "");
+  el.classList.remove("hidden");
+}
+function hideChartMsg() { $("#chart-msg").classList.add("hidden"); }
+document.addEventListener("click", (e) => {
+  if (e.target.closest("#chart-retry")) {
+    loadFails = 0;
+    /* bust cached failures so Retry really refetches */
+    for (const k of [...candleCache.keys()]) if (k.startsWith(selectedPair() + "|")) candleCache.delete(k);
+    loadAll();
+  }
+});
 async function loadAll() {
   if (!unlocked) return;
+  chartTF = validTF(chartTF);
   const pair = selectedPair(), seq = ++loadSeq;
-  $("#manual-pair").textContent = pair ? `Pair: ${pair} (selected at the top)` : "Select a pair at the top.";
-  renderPreview();
-  if (!pair) return;
-  if (BLOCKED.has(pair)) {
-    chartCandles = []; drawChart();
-    $("#chart-msg").textContent = `${pair} is data-only on IQ — chart/signal unavailable and sending is blocked.`;
-    $("#chart-msg").classList.remove("hidden");
-    styleResults = {}; stylePair = ""; lastSignalData = null; renderStyleBar();
-    renderSignal({ verdict: "NO TRADE", side: null, pair, entry: null, R: null, style: selectedStyle, reasons: [], why: `${pair} cannot be sent to IQ.` }, "—");
-    priceHeader(null, pair); $("#feed-label").textContent = "";
-    return;
-  }
+  loadInFlight = true;
   try {
-    const tfs = [...new Set([chartTF, "15m", "1h", "4h"])];
-    const settled = await Promise.allSettled(tfs.map((tf) => fetchCandles(pair, tf)));
+    $("#manual-pair").textContent = pair ? `Pair: ${pair} (selected at the top)` : "Select a pair at the top.";
+    renderPreview();
+    if (!pair) { showChartMsg("Type a custom pair above, e.g. NVDAUSD."); return; }
+    if (BLOCKED.has(pair)) {
+      chartCandles = []; drawChart();
+      showChartMsg(`${pair} is data-only on IQ — chart/signal unavailable and sending is blocked.`);
+      styleResults = {}; stylePair = ""; lastSignalData = null; renderStyleBar();
+      renderSignal({ verdict: "NO TRADE", side: null, pair, entry: null, R: null, style: selectedStyle, reasons: [], why: `${pair} cannot be sent to IQ.` }, "—");
+      priceHeader(null, pair); $("#feed-label").textContent = "";
+      return;
+    }
+    const knownNoFeed = KNOWN_PAIRS.has(pair) && !FEEDS[pair];
+    if (knownNoFeed) throw new Error("no feed");
+    /* 1) chart TF first — draw as soon as it lands */
+    let chartRes = null, chartErr = null;
+    try { chartRes = await fetchCandles(pair, chartTF); }
+    catch (e) { chartErr = e; }
     if (seq !== loadSeq || !unlocked) return;
     const byTF = {}; let label = "unavailable";
-    settled.forEach((r, i) => { if (r.status === "fulfilled") { byTF[tfs[i]] = r.value.candles; label = r.value.label; } });
-    if (!byTF[chartTF]) throw new Error("chart feed unavailable");
-    if (!byTF["15m"] || !byTF["1h"] || !byTF["4h"]) {
-      /* chart still renders; signal honestly unavailable until all TFs load */
-      chartCandles = byTF[chartTF]; hoverIdx = -1;
-      $("#chart-msg").classList.add("hidden");
+    if (chartRes) {
+      byTF[chartTF] = chartRes.candles; label = chartRes.label;
+      chartCandles = chartRes.candles; hoverIdx = -1;
+      hideChartMsg();
+      const fl = $("#feed-label");
+      fl.textContent = `${String(label).split(" ")[0]} · ${chartTF}`;
+      fl.title = `Feed: ${label} · ${chartTF}`;
+      priceHeader(chartCandles[chartCandles.length - 1], pair);
+      priceMap[pair] = chartCandles[chartCandles.length - 1].c;
+      lastPriceAt = Date.now();
+      drawChart();
+    }
+    /* 2) signal TFs */
+    const rest = ["15m", "1h", "4h"].filter((tf) => tf !== chartTF);
+    const settled = await Promise.allSettled(rest.map((tf) => fetchCandles(pair, tf)));
+    if (seq !== loadSeq || !unlocked) return;
+    const tfErrors = [];
+    settled.forEach((r, i) => {
+      if (r.status === "fulfilled") { byTF[rest[i]] = r.value.candles; label = r.value.label; }
+      else tfErrors.push(`${rest[i]}: ${feedErr(r.reason)}`);
+    });
+    if (!chartRes) {
+      /* chart TF failed but another TF may still draw the chart */
+      const fallbackTF = ["1h", "15m", "4h"].find((tf) => byTF[tf]);
+      if (!fallbackTF) throw chartErr || new Error("chart feed unavailable");
+      chartCandles = byTF[fallbackTF]; hoverIdx = -1;
+      showChartMsg(`${chartTF} feed failed (${feedErr(chartErr)}) — showing ${fallbackTF}.`, true);
       priceHeader(chartCandles[chartCandles.length - 1], pair);
       priceMap[pair] = chartCandles[chartCandles.length - 1].c;
       drawChart();
+    }
+    if (!byTF["15m"] || !byTF["1h"] || !byTF["4h"]) {
       styleResults = {}; stylePair = ""; lastSignalData = null; renderStyleBar();
       renderSignal({ verdict: "NO TRADE", side: null, pair, entry: null, R: null, style: selectedStyle,
-        reasons: [{ text: "Some timeframes failed to load — retrying on next refresh", cls: "down" }],
-        why: "Partial feed — no signal computed." }, label);
+        reasons: [{ text: `Some timeframes failed (${tfErrors.join("; ") || "unknown"}) — retrying`, cls: "down" }],
+        why: "Partial feed — chart live, no signal computed." }, label);
       renderFavorites(); renderPositions();
+      if (++loadFails <= 3) {
+        clearTimeout(loadRetryTimer);
+        loadRetryTimer = setTimeout(() => { if (unlocked && selectedPair() === pair) loadAll(); }, 10000);
+      }
       return;
     }
-    loadFails = 0;
-    chartCandles = byTF[chartTF]; hoverIdx = -1;
-    $("#chart-msg").classList.add("hidden");
-    const fl = $("#feed-label");
-    fl.textContent = `${String(label).split(" ")[0]} · ${chartTF}`;
-    fl.title = `Feed: ${label} · ${chartTF}`;
-    priceHeader(chartCandles[chartCandles.length - 1], pair);
-    priceMap[pair] = chartCandles[chartCandles.length - 1].c;
-    drawChart();
-    /* Order book: fresh when Order Flow/Confluence selected, else mini-row refresh max every 60s */
+    loadFails = 0; lastFeedError = "";
     const book = await fetchOrderBook(pair, styleNeedsBook(selectedStyle) ? 25000 : 60000);
     if (seq !== loadSeq || !unlocked) return;
     lastSignalData = { pair, byTF, label };
@@ -1352,31 +1421,38 @@ async function loadAll() {
     const sig = styleResults[selectedStyle];
     renderSignal(sig, label); drawChart();
     renderFavorites(); renderPositions(); checkOutcomes();
-    refreshQuotes(); rankMarkets();
+    refreshQuotes();
     if (mode === "AUTO" && seq === loadSeq) {
       await maybeAutoSend(sig);
       if (seq === loadSeq && mode === "AUTO" && unlocked && ++autoTick % 2 === 0) autoScanFavorites();
     }
   } catch (err) {
     if (seq !== loadSeq || !unlocked) return;
-    chartCandles = []; drawChart();
-    $("#chart-msg").textContent = KNOWN_PAIRS.has(pair) && !FEEDS[pair]
-      ? `${pair} has no public feed — chart/signal unavailable. Manual sender below still works.`
-      : `Feed unavailable for ${pair} right now. Manual sender below still works.`;
-    $("#chart-msg").classList.remove("hidden");
-    $("#feed-label").textContent = "No feed"; $("#feed-label").title = "Feed: unavailable";
-    priceHeader(null, pair);
-    styleResults = {}; stylePair = ""; lastSignalData = null; renderStyleBar();
     const knownNoFeed = KNOWN_PAIRS.has(pair) && !FEEDS[pair];
+    lastFeedError = feedErr(err);
+    /* keep last good candles on screen if we have them for this pair */
+    if (!chartCandles.length) drawChart();
+    showChartMsg(knownNoFeed
+      ? `${pair} has no public feed — chart/signal unavailable. Manual sender below still works.`
+      : `Feed unavailable for ${pair} (${lastFeedError}). ${/429/.test(lastFeedError) ? "Hyperliquid rate limit — wait ~1 min, then Retry." : "Check connection, then Retry."} Manual sender still works.`,
+      !knownNoFeed);
+    const fl = $("#feed-label");
+    fl.textContent = knownNoFeed ? "No feed" : `Feed error: ${lastFeedError}`;
+    fl.title = `Feed: unavailable (${lastFeedError})`;
+    if (!chartCandles.length) priceHeader(null, pair);
+    styleResults = {}; stylePair = ""; lastSignalData = null; renderStyleBar();
     renderSignal({ verdict: "NO TRADE", side: null, pair, entry: null, R: null, style: selectedStyle,
       reasons: [{ text: knownNoFeed ? "No public feed for this pair — manual send only"
-        : "Feed temporarily unavailable — retrying automatically", cls: "down" }],
+        : `Feed error: ${lastFeedError} — retrying automatically`, cls: "down" }],
       why: knownNoFeed ? "No public feed — manual send only." : "Feed hiccup — retrying…" }, "unavailable");
     if (!knownNoFeed && ++loadFails <= 3) {
       clearTimeout(loadRetryTimer);
-      loadRetryTimer = setTimeout(() => { if (unlocked && selectedPair() === pair) loadAll(); }, 8000);
+      const wait = /429/.test(lastFeedError) ? 30000 : 8000;
+      loadRetryTimer = setTimeout(() => { if (unlocked && selectedPair() === pair) loadAll(); }, wait);
     }
-    renderFavorites(); renderPositions(); refreshQuotes(); rankMarkets();
+    renderFavorites(); renderPositions();
+  } finally {
+    if (seq === loadSeq) loadInFlight = false;
   }
 }
 $("#pair").addEventListener("change", () => {
@@ -1394,7 +1470,7 @@ $("#custom-pair").addEventListener("input", () => {
 });
 $("#tfs").addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-tf]"); if (!btn) return;
-  chartTF = btn.dataset.tf; viewOffset = 0;
+  chartTF = validTF(btn.dataset.tf); viewOffset = 0;
   document.querySelectorAll("#tfs button").forEach((b) => b.classList.toggle("active", b === btn));
   loadAll();
 });
@@ -1514,17 +1590,23 @@ function switchPair(pair) {
   syncPairBtn(); renderFavorites(); loadAll();
 }
 async function quoteFor(pair) {
-  const { candles } = await fetchCandles(pair, "1h");
+  const { candles } = await fetchCandles(pair, "1h", { count: 160, maxAge: 300000 });
   const last = candles[candles.length - 1];
   const prev = candles[Math.max(0, candles.length - 25)];
   priceMap[pair] = last.c;
   return { price: last.c, changePct: prev && prev.c ? ((last.c - prev.c) / prev.c) * 100 : null };
 }
-let quotesGen = 0;
+let quotesGen = 0, quotesAt = 0;
 async function refreshQuotes() {
   if (!unlocked) return;
+  /* Favorites get price/change from the Top-10 scan + 5s allMids poll.
+     Fetching 1h candles per favorite here burned Hyperliquid weight
+     (candleSnapshot ~20+/call, budget 1,200/min/IP) and starved the chart.
+     Only open positions still fetch, at most once a minute, cache-shared. */
+  if (Date.now() - quotesAt < 60000) { renderFavorites(); renderPositions(true); return; }
+  quotesAt = Date.now();
   const gen = ++quotesGen, sess = sessionGen;
-  const pairs = [...new Set([...favorites(), ...Object.keys(openPositions())])];
+  const pairs = Object.keys(openPositions());
   await Promise.all(pairs.map(async (pair) => {
     if (BLOCKED.has(pair)) return;
     try { const q = await quoteFor(pair); if (gen === quotesGen && sess === sessionGen) favQuotes[pair] = q; } catch { /* keep last quote */ }
@@ -2245,6 +2327,14 @@ function levelLinesFor(pair) {
     ...(tp2 ? [{ label: "TP2", price: tp2, color: "#16c784", dash: [6, 4] }] : []),
   ].filter((L) => L.price > 0);
 }
+/* Style context on chart: POC/VAH/VAL lines, FVG / order-block / value-area
+   bands. (Restored: the QA audit deleted this as "dead code" while drawChart
+   still called it — every chart draw threw and loadAll reported a feed
+   failure. That, plus the fin(null) crash in showApp, blanked the chart.) */
+function styleOverlayFor(pair) {
+  if (signal.pair !== pair) return { lines: [], zones: [] };
+  return { lines: signal.extraLines || [], zones: signal.zones || [] };
+}
 $("#levels-toggle").addEventListener("click", () => {
   showLevels = !showLevels;
   const b = $("#levels-toggle");
@@ -2261,14 +2351,13 @@ $("#levels-toggle").addEventListener("click", () => {
    style. Auto-rescan at most every 5 min; Refresh button rescans anytime.
    Concurrency-limited so the page never blocks; partial results render live. */
 const SCAN_PAIRS = ALL_PAIRS.filter((p) => FEEDS[p] && !BLOCKED.has(p));   // 48
-const SCAN_CONCURRENCY = 8, SCAN_RESCAN_MS = 5 * 60 * 1000;
+const SCAN_CONCURRENCY = 3, SCAN_RESCAN_MS = 5 * 60 * 1000;
 let scanResults = {}, scanAt = 0, scanBusy = false, scanDone = 0, scanFailed = 0;
 
 async function fetchAllMids() {
-  const post = (body) => fetch("https://api.hyperliquid.xyz/info", {
+  const post = (body) => fetchWithTimeout("https://api.hyperliquid.xyz/info", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    signal: fetchTimeout(8000),
-  }).then((r) => r.ok ? r.json() : null).catch(() => null);
+  }, 8000).then((r) => r.ok ? r.json() : null).catch(() => null);
   const [main, xyz] = await Promise.all([post({ type: "allMids" }), post({ type: "allMids", dex: "xyz" })]);
   return { ...(main || {}), ...(xyz || {}) };
 }
@@ -2339,32 +2428,61 @@ function topTradeable(results, n = 10) {
 async function rankMarkets(force = false) {
   if (!unlocked || scanBusy) return;
   if (!force && scanAt && Date.now() - scanAt < SCAN_RESCAN_MS) { renderRankings(); return; }
+  /* Wait for chart/signal load: scan is background, chart is priority. */
+  for (let i = 0; i < 40 && unlocked && loadInFlight; i++)
+    await new Promise((r) => setTimeout(r, 500));
+  if (!unlocked || scanBusy) return;
   scanBusy = true; scanDone = 0; scanFailed = 0;
   const sess = sessionGen;
   renderRankings();
   try {
     const mids = await fetchAllMids().catch(() => ({}));
-    let lastRender = 0;
-    await mapPool(SCAN_PAIRS, SCAN_CONCURRENCY, async (pair) => {
-      if (!unlocked || sess !== sessionGen) return;   // lock aborts remaining scan work
-      try {
-        const { candles } = await fetchCandles(pair, "1h");
-        const feed = FEEDS[pair];
-        const mid = feed && mids[feed.coin] != null ? +mids[feed.coin] : null;
-        const r = scoreScanPair(pair, candles, mid);
-        if (!r) throw new Error("not enough data");
-        scanResults[pair] = r;
-        rankCache[pair] = r;               // favorites read the same scan
-        priceMap[pair] = r.price;
-        if (!favQuotes[pair]) favQuotes[pair] = { price: r.price, changePct: r.changePct };
-      } catch { scanFailed++; /* keep any previous result for this pair */ }
-      scanDone++;
-      const now = Date.now();
-      if (unlocked && (scanDone === SCAN_PAIRS.length || now - lastRender > 300)) {
-        lastRender = now; renderRankings();
+    let lastRender = 0, rateLimited = 0;
+    /* Paced chunks: 48 candleSnapshots at ~22 weight each = ~1,050 of the
+       1,200 weight/min IP budget. Bursting them (old: 8 at once) 429'd the
+       tail of the scan AND the chart/signal on the next refresh. Chunks of
+       6 with a pause keep scan weight ~500/min, leaving room for chart,
+       signal, order book and the 5s price poll. Results render per chunk. */
+    const CHUNK = 6, PAUSE_MS = 7000;
+    for (let start = 0; start < SCAN_PAIRS.length; start += CHUNK) {
+      if (!unlocked || sess !== sessionGen) break;
+      if (rateLimited >= 3) { scanDone = SCAN_PAIRS.length; break; }  // stop feeding a 429
+      const chunk = SCAN_PAIRS.slice(start, start + CHUNK);
+      await mapPool(chunk, SCAN_CONCURRENCY, async (pair) => {
+        if (!unlocked || sess !== sessionGen) return;
+        try {
+          const { candles } = await fetchCandles(pair, "1h", { count: 160, maxAge: 300000 });
+          const feed = FEEDS[pair];
+          const mid = feed && mids[feed.coin] != null ? +mids[feed.coin] : null;
+          const r = scoreScanPair(pair, candles, mid);
+          if (!r) throw new Error("not enough data");
+          scanResults[pair] = r;
+          rankCache[pair] = r;
+          priceMap[pair] = r.price;
+          favQuotes[pair] = { price: r.price, changePct: r.changePct };
+        } catch (e) {
+          scanFailed++;
+          if (/429/.test(feedErr(e))) rateLimited++;
+        }
+        scanDone++;
+        const now = Date.now();
+        if (unlocked && (scanDone === SCAN_PAIRS.length || now - lastRender > 300)) {
+          lastRender = now; renderRankings();
+        }
+      });
+      renderRankings(); renderFavorites();
+      if (start + CHUNK < SCAN_PAIRS.length && unlocked && sess === sessionGen) {
+        /* pause between chunks; also yield while a chart load is running */
+        const until = Date.now() + PAUSE_MS;
+        while (unlocked && sess === sessionGen && (Date.now() < until || loadInFlight))
+          await new Promise((r) => setTimeout(r, 500));
       }
-    });
-    if (unlocked && sess === sessionGen) scanAt = Date.now();
+    }
+    if (unlocked && sess === sessionGen && rateLimited < 3) scanAt = Date.now();
+    if (rateLimited >= 3) {
+      const status = $("#scan-status");
+      if (status) status.textContent = "Scan paused — Hyperliquid rate limit (429). Chart/signal prioritized; tap Refresh in ~1 min.";
+    }
   } finally {
     scanBusy = false;
     if (unlocked) { renderRankings(); renderFavorites(); }
@@ -2376,7 +2494,7 @@ function rankRow(r, i) {
   return `<button class="rank-row" data-rank-pair="${esc(r.pair)}" title="Open ${esc(r.pair)} — full 15m/1h/4h signal">
     <span class="rank-no">${i + 1}</span>
     <span class="rank-pair">${esc(r.pair)}<span class="sub">${esc(sub)}</span></span>
-    <span class="rank-price">${r.price ? fmt(r.price) : "—"}<span class="sub ${r.changePct >= 0 ? "pos" : "neg"}">${fin(r.changePct) == null ? "" : `${r.changePct >= 0 ? "+" : ""}${r.changePct.toFixed(2)}% 24h`}</span></span>
+    <span class="rank-price">${r.price ? fmt(r.price) : "—"}<span class="sub ${r.changePct >= 0 ? "pos" : "neg"}">${fin(r.changePct) == null ? "" : `${r.changePct >= 0 ? "+" : ""}${Number(r.changePct).toFixed(2)}% 24h`}</span></span>
     <span class="verdict-chip ${cls}">${esc(r.verdict)}</span></button>`;
 }
 function renderRankings() {
