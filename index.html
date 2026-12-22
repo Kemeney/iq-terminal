@@ -7,16 +7,16 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta name="theme-color" content="#0b0e14">
 <title>IQ Terminal</title>
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797929851867">
-<link rel="apple-touch-icon" href="favicon.svg?v=1797929851867">
-<link rel="stylesheet" href="styles.css?v=1797929851867">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797930016315">
+<link rel="apple-touch-icon" href="favicon.svg?v=1797930016315">
+<link rel="stylesheet" href="styles.css?v=1797930016315">
 </head>
 <body>
 
 <!-- PIN GATE: everything else stays hidden until unlocked -->
 <section id="pin-gate" class="pin-gate">
   <div class="pin-card">
-    <img class="pin-icon" src="favicon.svg?v=1797929851867" alt="" width="76" height="76">
+    <img class="pin-icon" src="favicon.svg?v=1797930016315" alt="" width="76" height="76">
     <h1 class="gold pin-name">IQ Terminal</h1>
     <form id="unlock-form" novalidate>
       <div class="pin-field">
@@ -47,7 +47,7 @@
 <!-- APP: hidden until PIN unlock -->
 <main id="app" class="shell hidden">
   <header class="topbar">
-    <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797929851867" alt="" width="34" height="34"><h1 class="gold title">IQ Terminal</h1></div>
+    <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797930016315" alt="" width="34" height="34"><h1 class="gold title">IQ Terminal</h1></div>
     <div class="pair-picker">
       <button type="button" id="pair-btn" aria-haspopup="listbox" aria-expanded="false" title="Choose pair"><span id="pair-btn-label">XAUUSD</span><span class="chev">▾</span></button>
       <div id="pair-panel" class="pair-panel hidden" role="listbox" aria-label="Pairs">
@@ -267,7 +267,7 @@
       <p class="note">HTTP 200 means <strong>accepted, not filled</strong>. Always verify the position in IQ. Webhook signals are input to the armed algo, which decides.</p>
     </article>
 
-    <article class="panel">
+    <article class="panel settings-panel">
       <h2>Before you send</h2>
       <ul class="rules">
         <li>Pick a Signal Style above the banner: Initial, RSI, Volume Profile, Order Flow, EMA, SMC, ICT FVG, or Confluence (all styles vote). Each style says NO TRADE when its conditions are not clearly met.</li>
@@ -297,6 +297,7 @@
       </details>
     </article>
   </section>
+  <footer class="site-footer">© xaugorithm 2026</footer>
 </main>
 <div id="toasts" class="toasts" aria-live="polite"></div>
 
@@ -324,6 +325,6 @@
   </div>
 </dialog>
 
-<script src="app.js?v=1797929851867" defer></script>
+<script src="app.js?v=1797930016315" defer></script>
 </body>
 </html>

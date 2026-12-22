@@ -709,3 +709,20 @@ html,body{overflow-x:clip;max-width:100%}
   .info-popover{top:3.9rem;right:.5rem}
   .info-list{font-size:.8rem}
 }
+
+/* ---------- v8: settings visibility + footer ---------- */
+.shell{padding-bottom:calc(2.5rem + env(safe-area-inset-bottom,0px))}
+.settings-panel{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#2a3548 transparent;padding-bottom:2.2rem}
+.settings-panel::-webkit-scrollbar{width:5px}
+.settings-panel::-webkit-scrollbar-thumb{background:#2a3548;border-radius:99px}
+.settings-panel .settings:last-of-type{margin-bottom:1.6rem}
+.site-footer{
+  text-align:center;color:var(--faint);font-size:.78rem;letter-spacing:.04em;
+  padding:1.4rem 1rem calc(2.8rem + env(safe-area-inset-bottom,0px));
+}
+@media(max-width:680px){
+  .shell{padding-bottom:calc(3.5rem + env(safe-area-inset-bottom,0px))}
+  .settings-panel{padding-bottom:3rem}
+  .settings-panel .settings:last-of-type{margin-bottom:2.4rem}
+  .site-footer{padding:1.6rem 1rem calc(4.5rem + env(safe-area-inset-bottom,0px))}
+}
