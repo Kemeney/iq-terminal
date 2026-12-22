@@ -1,7 +1,7 @@
 "use strict";
 const $ = (s) => document.querySelector(s);
 /* Same localStorage keys as the previous version, so an existing PIN/webhook on a device carries over. */
-const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style", accountBalance: "sc_account_balance", sections: "sc_sections", sectionsV2: "sc_sections_defaults_v2", rgTab: "sc_rg_tab", feedSources: "sc_feed_sources", feedSource: "sc_feed_source", syncUpdatedAt: "sc_sync_updated_at" };
+const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style", accountBalance: "sc_account_balance", sections: "sc_sections", sectionsV2: "sc_sections_defaults_v2", rgTab: "sc_rg_tab", feedSources: "sc_feed_sources", feedSource: "sc_feed_source", syncUpdatedAt: "sc_sync_updated_at", vaultCache: "sc_vault_cache" };
 const BLOCKED = new Set(["GBPUSD", "USDJPY"]); // data-only on IQ, never send
 const TF_MS = { "1m": 60e3, "5m": 300e3, "15m": 900e3, "1h": 3600e3, "4h": 14400e3, "1d": 86400e3, "1w": 604800e3 };
 
@@ -62,7 +62,13 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const fin = (v, fb = null) => { if (v === null || v === undefined || v === "") return fb; const n = Number(v); return Number.isFinite(n) ? n : fb; };
 const PAIR_RE = /^[A-Z0-9]{3,14}$/;
 let sessionGen = 0;   // bumped on lock: async completions from before lock must not write state
-/* Cloud sync (Firebase): journal/settings only — webhook + PIN NEVER sync. */
+/* Cloud sync (Firebase): journal/settings sync as data; webhook syncs ONLY
+   as an AES-GCM ciphertext vault (see vault crypto below) when the user
+   enables it. Plaintext PIN/webhook never leave this browser. */
+let memoryWebhook = "";        // decrypted webhook, memory only while unlocked (sync on)
+let vaultKey = null;           // non-extractable AES-GCM key while unlocked; cleared on lock
+let vaultSaltB64 = "", vaultIterations = 0, vaultStale = false;
+let vaultUid = null;           // uid the cached ciphertext belongs to (set after sign-in)
 const SYNC_KEYS = ["journal", "outcomes", "favorites", "style", "accountBalance", "sections", "rgTab", "feedSource"];
 let applyingCloud = false, syncTimer = null;
 function safeSet(k, v) {
@@ -74,7 +80,7 @@ function safeSet(k, v) {
   return true;
 }
 function msg(sel, text, kind = "") { const e = $(sel); if (e) { e.textContent = text; e.className = `message ${["error","success"].includes(kind) ? kind : ""}`.trim(); } }
-function webhook() { return localStorage.getItem(LS.webhook) || ""; }
+function webhook() { return memoryWebhook || localStorage.getItem(LS.webhook) || ""; }
 /* Editable account balance: $ estimates rescale from stored % (default $10,000). */
 const DEFAULT_BALANCE = 10000;
 function validBalance(v) { const n = Number(v); return isFinite(n) && n > 0 && n <= 100000000 ? n : null; }
@@ -179,17 +185,122 @@ async function setPin(pin) {
 function pinFails() { const n = Number(localStorage.getItem(LS.fails)); return Number.isFinite(n) ? Math.max(0, Math.min(3, Math.floor(n))) : 0; }
 function cooldownUntil() { const n = Number(localStorage.getItem(LS.cooldown)); return Number.isFinite(n) && n > 0 ? n : 0; }
 function pinIsSet() { return Boolean(localStorage.getItem(LS.pinHash) && localStorage.getItem(LS.pinSalt)); }
+/* ---------- Encrypted PIN/webhook vault ----------
+   Opt-in sync: webhook is encrypted in this browser with a key derived
+   from the PIN (PBKDF2-HMAC-SHA256, 600k iterations, random 16B salt,
+   AES-GCM-256, random 12B IV per encryption). Firestore stores ONLY
+   {ciphertext, iv, salt, iterations, updatedAt} at
+   users/{uid}/private/vault. Plaintext PIN/webhook are never uploaded
+   or logged. PIN must be 6-12 digits to enable (offline brute-force
+   resistance if ciphertext ever leaks). */
+// VAULT_CRYPTO_START
+const VAULT_ITER = 600000, VAULT_MIN_PIN = 6;
+function vaultPinOk(pin) { return /^\d{6,12}$/.test(String(pin || "")); }
+function b64Of(buf) {
+  const bytes = new Uint8Array(buf); let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+function bytesOfB64(b64) {
+  const bin = atob(String(b64 || ""));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function validVaultDoc(d) {
+  if (!d || typeof d !== "object" || Array.isArray(d)) return null;
+  const keys = Object.keys(d).sort().join(",");
+  if (keys !== "ciphertext,iterations,iv,salt,updatedAt") return null;
+  const b64 = /^[A-Za-z0-9+/]+={0,2}$/;
+  if (typeof d.ciphertext !== "string" || d.ciphertext.length < 24 || d.ciphertext.length > 4096 || !b64.test(d.ciphertext)) return null;
+  if (typeof d.iv !== "string" || d.iv.length !== 16 || !b64.test(d.iv)) return null;       // 12 bytes
+  if (typeof d.salt !== "string" || d.salt.length !== 24 || !b64.test(d.salt)) return null;   // 16 bytes
+  if (!Number.isInteger(d.iterations) || d.iterations < 600000 || d.iterations > 2000000) return null;
+  if (!Number.isFinite(d.updatedAt) || d.updatedAt <= 0 || d.updatedAt >= 4102444800000) return null;
+  try {
+    if (bytesOfB64(d.iv).length !== 12 || bytesOfB64(d.salt).length !== 16) return null;
+  } catch { return null; }
+  return { ciphertext: d.ciphertext, iv: d.iv, salt: d.salt, iterations: d.iterations, updatedAt: d.updatedAt };
+}
+async function deriveVaultKey(pin, saltBytes, iterations) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt: saltBytes, iterations, hash: "SHA-256" },
+    base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+async function encryptVaultWithKey(key, saltB64, iterations, webhookUrl) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plaintext = new TextEncoder().encode(JSON.stringify({ webhook: webhookUrl, v: 1 }));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plaintext);
+  return { ciphertext: b64Of(ct), iv: b64Of(iv), salt: saltB64, iterations, updatedAt: Date.now() };
+}
+async function encryptVault(pin, webhookUrl, iterations = VAULT_ITER) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await deriveVaultKey(pin, salt, iterations);
+  const doc = await encryptVaultWithKey(key, b64Of(salt), iterations, webhookUrl);
+  return { doc, key };
+}
+/* Throws on wrong PIN (AES-GCM auth failure) or malformed vault. */
+async function decryptVault(pin, rawDoc) {
+  const doc = validVaultDoc(rawDoc);
+  if (!doc) throw new Error("invalid vault");
+  const key = await deriveVaultKey(pin, bytesOfB64(doc.salt), doc.iterations);
+  const pt = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: bytesOfB64(doc.iv) }, key, bytesOfB64(doc.ciphertext));
+  const data = JSON.parse(new TextDecoder().decode(pt));
+  if (!data || data.v !== 1 || typeof data.webhook !== "string" || !data.webhook)
+    throw new Error("invalid vault plaintext");
+  return { webhook: data.webhook, key, salt: doc.salt, iterations: doc.iterations, updatedAt: doc.updatedAt };
+}
+// VAULT_CRYPTO_END
+/* Cached ciphertext (this browser) so relock can decrypt offline.
+   Ciphertext only — safe to keep in localStorage; bound to one uid. */
+function vaultCache() {
+  try {
+    const c = JSON.parse(localStorage.getItem(LS.vaultCache) || "null");
+    if (!c || !vaultUid || c.uid !== vaultUid) return null;
+    return validVaultDoc(c.doc);
+  } catch { return null; }
+}
+function setVaultCache(doc) {
+  const clean = validVaultDoc(doc);
+  if (!clean || !vaultUid) return false;
+  try { localStorage.setItem(LS.vaultCache, JSON.stringify({ uid: vaultUid, doc: clean })); return true; }
+  catch { return false; }
+}
+function clearVaultCache() { try { localStorage.removeItem(LS.vaultCache); } catch {} }
+function vaultEnabled() { return Boolean(vaultCache()); }
+function clearVaultMemory() {
+  memoryWebhook = ""; vaultKey = null; vaultSaltB64 = ""; vaultIterations = 0;
+}
+function renderVaultStatus() {
+  const el = $("#vault-status"); if (!el) return;
+  const doc = vaultCache();
+  el.textContent = doc
+    ? `Encrypted sync ON · last synced ${new Date(doc.updatedAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}${vaultStale ? " · cloud copy is stale — re-enable below with your PIN to re-sync" : ""}. Webhook is memory-only while unlocked.`
+    : "Encrypted sync OFF. Webhook stays in this browser only. Enable to restore it on a new device with your PIN (6+ digits).";
+  const dis = $("#vault-disable"); if (dis) dis.classList.toggle("hidden", !doc);
+  const en = $("#vault-enable"); if (en) en.textContent = doc ? "Re-sync encrypted webhook" : "Enable encrypted sync";
+}
+
 function renderPinGate() {
-  const cd = cooldownUntil(), firstTime = !pinIsSet();
+  const cd = cooldownUntil();
+  const vaultMode = vaultEnabled();              // synced webhook waiting for PIN
+  const firstTime = !pinIsSet() && !vaultMode;
   $("#pin-confirm-wrap").classList.toggle("hidden", !firstTime);
   $("#pin-reset").classList.toggle("hidden", firstTime);
   $("#pin-submit").textContent = firstTime ? "Set PIN" : "Unlock";
-  $("#pin").placeholder = firstTime ? "New PIN" : "PIN";
+  $("#pin").placeholder = firstTime ? "New PIN (6+ digits for sync)" : "PIN";
   $("#pin").autocomplete = firstTime ? "new-password" : "current-password";
-  if (firstTime) msg("#pin-message", "");
-  else if (cd > Date.now()) {
+  const note = $("#pin-note");
+  if (note) note.textContent = vaultMode
+    ? "Enter your PIN to unlock your synced webhook."
+    : firstTime ? "Use 6+ digits if you want encrypted webhook sync." : "";
+  if (cd > Date.now() && !firstTime) {
     msg("#pin-message", `Locked until ${new Date(cd).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`, "error");
-  } else {
+  } else if (firstTime) msg("#pin-message", "");
+  else {
     const fails = pinFails();
     msg("#pin-message", fails > 0 ? `${3 - fails} attempts left` : "", fails > 0 ? "error" : "");
   }
@@ -200,7 +311,7 @@ function showApp() {
   $("#pin-gate").classList.add("hidden");
   $("#app").classList.remove("hidden");
   armRelock();
-  for (const fn of [syncPairBtn, renderAccountBalance, renderWebhook, renderPreview, renderMode, renderStyleBar, renderFavorites, renderPositions, renderFeedSources]) {
+  for (const fn of [syncPairBtn, renderAccountBalance, renderWebhook, renderPreview, renderMode, renderStyleBar, renderFavorites, renderPositions, renderFeedSources, renderVaultStatus]) {
     try { fn(); } catch { /* one panel must not block unlock */ }
   }
   requestAnimationFrame(() => { if (unlocked) loadAll(); }); // after unhide layout, so canvas has real size
@@ -214,6 +325,7 @@ function showApp() {
 }
 function lock() {
   unlocked = false;
+  clearVaultMemory();   // decrypted webhook + key gone; ciphertext cache stays for PIN re-entry
   sessionGen++;
   pendingPayload = null; pendingAction = null;
   for (const d of document.querySelectorAll("dialog[open]")) { try { d.close(); } catch {} }
@@ -231,7 +343,10 @@ function lock() {
   if (authApproved) { $("#auth-gate").classList.add("hidden"); $("#pin-gate").classList.remove("hidden"); }
   else { $("#pin-gate").classList.add("hidden"); $("#auth-gate").classList.remove("hidden"); }
   $("#pin").value = ""; $("#pin-confirm").value = ""; renderPinGate();
-  if (authApproved) setTimeout(() => $("#pin").focus(), 50);
+  if (authApproved) {
+    setTimeout(() => $("#pin").focus(), 50);
+    if (typeof loadVault === "function") loadVault().then(renderPinGate).catch(() => {});
+  }
 }
 function armRelock() {
   clearTimeout(relockTimer);
@@ -244,6 +359,16 @@ for (const ev of ["pointerdown", "keydown", "touchstart", "wheel"]) {
     if (now - lastActivity > 5000) { lastActivity = now; armRelock(); }
   }, { passive: true });
 }
+function pinStrike() {
+  const fails = pinFails() + 1;
+  if (fails >= 3) {
+    safeSet(LS.cooldown, String(Date.now() + 24 * 3600 * 1000));
+    safeSet(LS.fails, "0");
+  } else safeSet(LS.fails, String(fails));
+  renderPinGate();
+  if (cooldownUntil() <= Date.now())
+    msg("#pin-message", `Wrong PIN · ${3 - pinFails()} left`, "error");
+}
 $("#unlock-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!authApproved) { msg("#pin-message", "Sign in and get owner approval first.", "error"); return; }
@@ -251,6 +376,40 @@ $("#unlock-form").addEventListener("submit", async (e) => {
   const confirm = $("#pin-confirm").value.trim();
   $("#pin").value = ""; $("#pin-confirm").value = "";
   if (!/^\d{4,12}$/.test(pin)) { msg("#pin-message", "4–12 digits.", "error"); $("#pin").focus(); return; }
+  const vaultDoc = vaultCache();
+  if (cooldownUntil() > Date.now() && (pinIsSet() || vaultDoc)) { renderPinGate(); return; }
+  /* Encrypted sync: PIN decrypts the synced webhook (new-device flow).
+     AES-GCM failure = wrong PIN and counts toward the 3-strike cooldown. */
+  if (vaultDoc) {
+    try {
+      const out = await decryptVault(pin, vaultDoc);
+      const url = validWebhook(out.webhook);
+      if (!url) { msg("#pin-message", "Synced webhook is invalid — reset this device and re-paste it.", "error"); return; }
+      memoryWebhook = url; vaultKey = out.key;
+      vaultSaltB64 = out.salt; vaultIterations = out.iterations; vaultStale = false;
+      localStorage.removeItem(LS.webhook);        // memory-only while sync is on
+      try { await setPin(pin); } catch {}          // local hash follows the vault PIN
+      safeSet(LS.fails, "0");
+      showApp(); return;
+    } catch {
+      /* Vault PIN may differ from this device's local PIN (changed on
+         another device). A correct local PIN still unlocks locally; the
+         cloud copy is marked stale until re-synced in Settings. */
+      if (pinIsSet()) {
+        let verdict = { ok: false };
+        try { verdict = await verifyPin(pin); } catch {}
+        if (verdict.ok) {
+          safeSet(LS.fails, "0");
+          memoryWebhook = validWebhook(localStorage.getItem(LS.webhook)) || "";
+          vaultStale = true;
+          showApp();
+          toast("Cloud webhook copy is stale — re-sync in Settings", "error");
+          return;
+        }
+      }
+      pinStrike(); return;
+    }
+  }
   if (!pinIsSet()) {
     /* First time: confirm field prevents a typo from becoming the PIN. No attempt is burned. */
     if (pin !== confirm) {
@@ -258,27 +417,19 @@ $("#unlock-form").addEventListener("submit", async (e) => {
       $("#pin").focus(); return;
     }
     try { await setPin(pin); } catch { msg("#pin-message", "Secure crypto unavailable here — use the https link.", "error"); return; }
+    memoryWebhook = validWebhook(localStorage.getItem(LS.webhook)) || "";
     showApp(); return;
   }
-  if (cooldownUntil() > Date.now()) { renderPinGate(); return; }
   let verdict;
   try { verdict = await verifyPin(pin); }
   catch { msg("#pin-message", "Secure crypto unavailable here — use the https link.", "error"); return; }
   if (verdict.ok) {
     safeSet(LS.fails, "0");
     if (verdict.legacy) { try { await setPin(pin); } catch {} }  // upgrade hash silently
+    memoryWebhook = validWebhook(localStorage.getItem(LS.webhook)) || "";
     showApp(); return;
   }
-  const fails = pinFails() + 1;
-  if (fails >= 3) {
-    safeSet(LS.cooldown, String(Date.now() + 24 * 3600 * 1000));
-    safeSet(LS.fails, "0");
-  } else safeSet(LS.fails, String(fails));
-  renderPinGate();
-  if (cooldownUntil() <= Date.now()) {
-    const left = 3 - pinFails();
-    msg("#pin-message", `Wrong PIN · ${left} left`, "error");
-  }
+  pinStrike();
 });
 /* Show/hide PIN eye toggle (controls both PIN fields) */
 $("#pin-toggle").addEventListener("click", () => {
@@ -295,10 +446,12 @@ $("#pin-toggle").addEventListener("click", () => {
    so a reset can never be used to send signals — it must be re-pasted after unlock. */
 $("#pin-reset").addEventListener("click", () => $("#reset-dialog").showModal());
 $("#reset-cancel").addEventListener("click", () => $("#reset-dialog").close());
-$("#reset-confirm").addEventListener("click", () => {
+$("#reset-confirm").addEventListener("click", async () => {
   for (const key of [LS.pinHash, LS.pinSalt, LS.fails, LS.cooldown, LS.webhook]) {
     localStorage.removeItem(key);
   }
+  clearVaultMemory(); clearVaultCache(); vaultStale = false;
+  if (typeof deleteVaultDoc === "function") await deleteVaultDoc().catch(() => {});
   $("#reset-dialog").close();
   $("#pin").value = ""; $("#pin-confirm").value = "";
   renderPinGate();   // back to first-time "Create your PIN" state
@@ -345,11 +498,32 @@ $("#change-pin-form").addEventListener("submit", async (e) => {
   }
   safeSet(LS.fails, "0");
   if (!/^\d{4,12}$/.test(next)) { msg("#change-pin-message", "New PIN must be 4–12 digits.", "error"); return; }
-  await setPin(next); armRelock();
-  msg("#change-pin-message", "PIN changed.", "success");
+  const syncOn = vaultEnabled();
+  if (syncOn && !vaultPinOk(next)) {
+    msg("#change-pin-message", "Encrypted sync is on — new PIN must be 6–12 digits.", "error"); return;
+  }
+  try {
+    const syncUrl = syncOn ? validWebhook(webhook()) : null;
+    if (syncOn && syncUrl) {
+      /* Re-encrypt + upload under the new PIN first; abort the change if
+         the upload fails so local and cloud PINs never silently diverge. */
+      const { doc, key } = await encryptVault(next, syncUrl);
+      await uploadVaultDoc(doc);
+      vaultKey = key; vaultSaltB64 = doc.salt; vaultIterations = doc.iterations;
+      vaultStale = false; setVaultCache(doc);
+      localStorage.removeItem(LS.webhook);
+    }
+    if (syncOn && !syncUrl) { await deleteVaultDoc().catch(() => {}); clearVaultCache(); vaultStale = false; }
+    await setPin(next); armRelock();
+    renderVaultStatus();
+    msg("#change-pin-message", syncOn ? "PIN changed · encrypted webhook re-synced." : "PIN changed.", "success");
+  } catch (err) {
+    msg("#change-pin-message", "PIN not changed — encrypted sync upload failed (" +
+      (err.code || err.message || "error") + "). Check connection/rules and retry.", "error");
+  }
 });
 
-/* ---------- Webhook (localStorage only) ---------- */
+/* ---------- Webhook (localStorage, or memory-only + encrypted vault) ---------- */
 function validWebhook(u) {
   try {
     const url = new URL(String(u || "").trim());
@@ -368,21 +542,90 @@ function renderWebhook() {
   const valid = validWebhook(webhook());
   const set = Boolean(valid);
   const b = $("#webhook-badge");
-  b.textContent = set ? `Saved · ${new URL(valid).hostname}` : (webhook() ? "Saved URL invalid — re-paste" : "Not set");
+  b.textContent = set ? `Saved · ${new URL(valid).hostname}${vaultEnabled() ? " · encrypted sync" : ""}` : (webhook() ? "Saved URL invalid — re-paste" : "Not set");
   b.className = `badge ${set ? "ready" : ""}`;
   $("#webhook-url").placeholder = set ? "Saved •••••••• (paste to replace)" : "https://…";
   updateBannerSend(); renderPreview();
 }
-$("#webhook-form").addEventListener("submit", (e) => {
+$("#webhook-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const url = validWebhook($("#webhook-url").value);
   if (!url) { msg("#webhook-message", "Paste your IQ https webhook URL (infinitequant.app).", "error"); return; }
-  safeSet(LS.webhook, url); $("#webhook-url").value = "";
-  msg("#webhook-message", "Saved in this browser only.", "success"); renderWebhook();
+  $("#webhook-url").value = "";
+  memoryWebhook = url;
+  if (vaultEnabled() && vaultKey) {
+    try {
+      const doc = await encryptVaultWithKey(vaultKey, vaultSaltB64, vaultIterations, url);
+      await uploadVaultDoc(doc);
+      setVaultCache(doc); vaultStale = false;
+      localStorage.removeItem(LS.webhook);       // memory-only while sync is on
+      msg("#webhook-message", "Saved · encrypted and synced.", "success");
+    } catch (err) {
+      safeSet(LS.webhook, url);                  // keep locally so sends still work
+      vaultStale = true;
+      msg("#webhook-message", "Saved in this browser — encrypted sync failed (" +
+        (err.code || err.message || "error") + "). Re-sync in Settings.", "error");
+    }
+  } else if (vaultEnabled()) {
+    safeSet(LS.webhook, url); vaultStale = true;
+    msg("#webhook-message", "Saved in this browser — re-sync encrypted copy in Settings with your PIN.", "error");
+  } else {
+    safeSet(LS.webhook, url);
+    msg("#webhook-message", "Saved in this browser only.", "success");
+  }
+  renderWebhook(); renderVaultStatus();
 });
-$("#webhook-clear").addEventListener("click", () => {
+$("#webhook-clear").addEventListener("click", async () => {
+  memoryWebhook = "";
   localStorage.removeItem(LS.webhook);
-  msg("#webhook-message", "Webhook cleared from this browser."); renderWebhook();
+  if (vaultEnabled()) {
+    try { await deleteVaultDoc(); } catch {}
+    clearVaultCache(); vaultKey = null; vaultSaltB64 = ""; vaultIterations = 0; vaultStale = false;
+    msg("#webhook-message", "Webhook cleared · encrypted cloud copy deleted.");
+  } else msg("#webhook-message", "Webhook cleared from this browser.");
+  renderWebhook(); renderVaultStatus();
+});
+/* ----- Encrypted sync settings (enable / disable) ----- */
+$("#vault-enable")?.addEventListener("click", async () => {
+  const pin = $("#vault-pin").value.trim();
+  $("#vault-pin").value = "";
+  if (!vaultPinOk(pin)) {
+    msg("#vault-message", "Encrypted sync needs a 6–12 digit PIN. Change your PIN below first, then enable.", "error");
+    return;
+  }
+  let verdict = { ok: false };
+  try { verdict = await verifyPin(pin); } catch {}
+  if (!verdict.ok) {
+    const f = pinFails() + 1; safeSet(LS.fails, String(f));
+    msg("#vault-message", "PIN is wrong.", "error"); return;
+  }
+  safeSet(LS.fails, "0");
+  const url = validWebhook(webhook());
+  if (!url) { msg("#vault-message", "Save your webhook URL above first, then enable encrypted sync.", "error"); return; }
+  try {
+    const { doc, key } = await encryptVault(pin, url);
+    await uploadVaultDoc(doc);
+    vaultKey = key; vaultSaltB64 = doc.salt; vaultIterations = doc.iterations;
+    vaultStale = false; setVaultCache(doc);
+    memoryWebhook = url;
+    localStorage.removeItem(LS.webhook);         // memory-only while sync is on
+    msg("#vault-message", "Encrypted sync on. New device: sign in, enter PIN, webhook restored.", "success");
+  } catch (err) {
+    msg("#vault-message", "Could not enable encrypted sync (" +
+      (err.code || err.message || "error") + "). Firestore rules may need republishing.", "error");
+  }
+  renderWebhook(); renderVaultStatus();
+});
+$("#vault-disable")?.addEventListener("click", async () => {
+  try { await deleteVaultDoc(); }
+  catch (err) {
+    msg("#vault-message", "Could not delete cloud copy (" + (err.code || err.message || "error") + ") — sync stays on.", "error");
+    return;
+  }
+  if (memoryWebhook) safeSet(LS.webhook, memoryWebhook);   // keep local copy
+  clearVaultCache(); vaultKey = null; vaultSaltB64 = ""; vaultIterations = 0; vaultStale = false;
+  msg("#vault-message", "Encrypted sync off · cloud copy deleted · webhook kept in this browser.", "success");
+  renderWebhook(); renderVaultStatus();
 });
 
 /* ---------- Data ---------- */
@@ -3234,8 +3477,8 @@ renderPinGate();
 /* ---------- Firebase login + owner approval gate ----------
    Google sign-in first; new users land as "pending" in Firestore and the
    terminal stays hidden until the owner approves them in the admin panel.
-   Approved users then use the existing local PIN gate. Webhook URL and PIN
-   hash are NEVER synced — they stay in this browser only. */
+   Approved users then use the PIN gate. Plaintext webhook/PIN never sync;
+   opt-in encrypted vault ciphertext lives at users/{uid}/private/vault. */
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyASVQ5coG-ajqcBN1sit0lxFb9CetS8gzs",
   authDomain: "iq-terminal.firebaseapp.com",
@@ -3277,7 +3520,7 @@ function gateState(user, profile) {
   if (st === "rejected") return "rejected";
   return "pending";
 }
-/* Sync payload: whitelisted keys only — webhook/PIN can never leak in.
+/* State sync payload: whitelisted keys only — webhook/PIN can never leak in.
    Every value is sanitized both ways: a poisoned cloud doc (or tampered
    localStorage) cannot inject markup, payload fields or junk types. */
 function sanitizeSyncValue(name, v) {
@@ -3357,7 +3600,7 @@ async function enterApproved() {
   renderUserChip();
   $("#admin-panel").classList.toggle("hidden", gateState(authUser, authProfile) !== "owner");
   if (gateState(authUser, authProfile) === "owner") startAdminListener();
-  await cloudLoadOrUpload();
+  await Promise.all([cloudLoadOrUpload(), loadVault()]);
   if (!authApproved) return;   // revoked while loading
   if (!unlocked) {   // approved -> existing local PIN gate
     $("#auth-gate").classList.add("hidden");
@@ -3369,6 +3612,7 @@ async function enterApproved() {
 function leaveApproved(state) {
   const wasApproved = authApproved;
   authApproved = false; cloudReady = false;
+  clearVaultMemory(); clearVaultCache(); vaultStale = false;
   clearTimeout(syncTimer);
   if (unsubAdmin) { unsubAdmin(); unsubAdmin = null; }
   $("#admin-panel").classList.add("hidden");
@@ -3473,6 +3717,38 @@ async function cloudLoadOrUpload() {
   }
 }
 
+
+/* ----- Encrypted vault: users/{uid}/private/vault (ciphertext only) ----- */
+async function loadVault() {
+  if (!fb || !authUser || !authApproved) return null;
+  vaultUid = authUser.uid;
+  try {
+    const snap = await fb.getDoc(fb.doc(fb.db, "users", authUser.uid, "private", "vault"));
+    if (!authApproved || !authUser || authUser.uid !== vaultUid) return null;
+    if (snap.exists()) {
+      const doc = validVaultDoc(snap.data());
+      if (doc) { setVaultCache(doc); return doc; }
+      clearVaultCache(); return null;      // malformed cloud doc: ignore it
+    }
+    clearVaultCache();                     // no cloud vault -> sync off
+    return null;
+  } catch {
+    return vaultCache();                   // offline/rules: keep cached ciphertext
+  }
+}
+async function uploadVaultDoc(doc) {
+  if (!fb || !authUser || !authApproved) throw new Error("not signed in / approved");
+  const clean = validVaultDoc(doc);
+  if (!clean) throw new Error("invalid vault document");
+  vaultUid = authUser.uid;
+  await fb.setDoc(fb.doc(fb.db, "users", authUser.uid, "private", "vault"), clean);
+  return clean;
+}
+async function deleteVaultDoc() {
+  if (!fb || !authUser) return;
+  await fb.deleteDoc(fb.doc(fb.db, "users", authUser.uid, "private", "vault"));
+}
+
 /* ----- Google Identity Services (GIS) sign-in ----- */
 function loadGis() {
   if (window.google?.accounts?.id) return Promise.resolve();
@@ -3550,6 +3826,7 @@ async function initAuth() {
     fb.onAuthStateChanged(fb.auth, async (user) => {
       if (unsubProfile) { unsubProfile(); unsubProfile = null; }
       authUser = user; authProfile = null;
+      vaultUid = user ? user.uid : null;
       if (!user) {
         leaveApproved("login");
         initGisButton();   // render official Google button in the login card
@@ -3583,10 +3860,12 @@ async function initAuth() {
 }
 document.querySelectorAll(".auth-signout").forEach((b) =>
   b.addEventListener("click", () => {
+    clearVaultMemory(); clearVaultCache(); vaultStale = false;
     window.google?.accounts?.id?.disableAutoSelect?.();
     if (fb) fb.signOut(fb.auth);
   }));
 $("#sign-out").addEventListener("click", async () => {
+  clearVaultMemory(); clearVaultCache(); vaultStale = false;
   if (unlocked) lock();
   authApproved = false;
   window.google?.accounts?.id?.disableAutoSelect?.();

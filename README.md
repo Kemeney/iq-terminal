@@ -95,9 +95,10 @@ scanned time/count shown. AUDUSD/USDCAD excluded (no feed, manual send only).
 - Session bar: local + Manila/Dubai clocks, London/New York open-closed with
   countdown. Chart Entry/SL/TP1/TP2 lines with Levels toggle.
 - Security: PIN stored as PBKDF2-HMAC-SHA256 (310k iterations, salted;
-  legacy hashes upgrade on unlock). Webhook must be a public https URL
-  (no userinfo/localhost/IP), revalidated on every send, stored only in
-  localStorage. All user-derived strings are HTML-escaped; pair names are
+  legacy hashes upgrade on unlock). Webhook must be an https
+  infinitequant.app URL (no userinfo/localhost/IP), revalidated on every
+  send, stored in localStorage — or memory-only when encrypted sync is
+  on (below). All user-derived strings are HTML-escaped; pair names are
   validated; CSP + no-referrer meta tags. Client-side limits (honest):
   PIN/cooldown/journal live in localStorage on a shared github.io origin —
   anyone with device/devtools access can clear them; the PIN is a casual
@@ -111,8 +112,21 @@ are created in Firestore as `users/{uid}` with `status: "pending"` and see a
 waiting screen — the terminal stays hidden until the owner
 (vkimny@gmail.com) approves them in the in-terminal **Access approvals**
 panel (owner only). Approved users then use the existing local PIN gate.
-Journal/outcomes/favorites/settings sync to `users/{uid}/private/state`;
-**webhook URL and PIN hash never sync** — they stay in each browser.
+Journal/outcomes/favorites/settings sync to `users/{uid}/private/state`.
+**Plaintext webhook URL and PIN never sync.** Opt-in encrypted sync
+(Settings → Encrypted PIN/webhook sync, PIN must be 6–12 digits)
+encrypts the webhook in the browser with a PIN-derived key
+(PBKDF2-HMAC-SHA256 600k iterations, random 16B salt, AES-GCM-256,
+random 12B IV per encryption) and stores only
+`{ciphertext, iv, salt, iterations, updatedAt}` at
+`users/{uid}/private/vault`. New device: sign in → approved → enter PIN
+→ webhook decrypts locally (wrong PIN = AES-GCM failure, counts toward
+the 3-strike 24h cooldown). While sync is on the webhook is memory-only
+(cleared on lock/sign-out; only ciphertext is cached locally), PIN or
+webhook changes re-encrypt and re-upload, clearing the webhook or
+disabling sync deletes the cloud vault. Forgot-PIN reset also deletes
+the cloud vault (Google-approved recovery; the ciphertext is
+unrecoverable without the PIN anyway).
 
 ### Deploy Firestore rules (required once)
 
@@ -142,7 +156,8 @@ Credentials → the web OAuth client: add `https://xaugorithm.github.io` to
 
 **There is no SQL database** — so classic SQL injection does not apply.
 Storage is Firestore (NoSQL) for login/approval/sync and browser
-localStorage for PIN hash + webhook. The equivalent attack classes are
+localStorage for PIN hash + webhook (or cached vault ciphertext only,
+when encrypted sync is on). The equivalent attack classes are
 handled as follows:
 
 - **Access control (server-side):** Firestore rules in `firestore.rules`
@@ -163,10 +178,16 @@ handled as follows:
   LONG/SHORT/CLOSE, leverage finite and ≤0.25x (CLOSE = 0), blocked pairs
   refused, extra fields dropped. Webhook URL must be https on
   `infinitequant.app` (or a subdomain), no userinfo/IP/localhost, and is
-  revalidated before every send. It lives only in that browser's
-  localStorage — never synced, never in this repo. Risk: anyone with the
-  unlocked device/browser profile can send as that user; the PIN + 5-min
-  relock + sign-out mitigate, they do not eliminate it.
+  revalidated before every send. Plaintext lives only in that browser
+  (localStorage, or memory-only with encrypted sync on) — never synced
+  in plaintext, never in this repo. The optional cloud vault is
+  AES-GCM ciphertext under a PIN-derived key (PBKDF2 600k); Firestore
+  rules make it self-only (not even the owner can read another user's
+  ciphertext), exact-field/type/size capped, approved users only.
+  Residual risk: a leaked ciphertext can be brute-forced offline, which
+  is why sync requires a 6+ digit PIN and 600k iterations; anyone with
+  the unlocked device/browser profile can send as that user — PIN +
+  5-min relock + sign-out mitigate, they do not eliminate it.
 - **CSP:** strict meta CSP — scripts only self + gstatic (pinned Firebase
   SDK 12.6.0) + accounts.google.com (official GIS); `connect-src` is an
   explicit allowlist (feed APIs, Firestore/Auth endpoints, infinitequant
@@ -174,8 +195,8 @@ handled as follows:
   images self/data/googleusercontent; object/base locked; no-referrer.
 - **PIN/session:** PBKDF2-HMAC-SHA256 310k iterations, salted, 3 wrong =
   24h cooldown, 5-min inactivity relock. Sign-out/revoke locks the
-  terminal, stops AUTO, and clears admin list/quotes from the page.
-  Nothing sensitive is written to the console.
+  terminal, stops AUTO, and clears admin list/quotes plus the decrypted
+  webhook/key from memory. Nothing sensitive is written to the console.
 - **Honest limits:** GitHub Pages cannot set response headers, so no
   X-Frame-Options/frame-ancestors (clickjacking), HSTS or
   X-Content-Type-Options control — meta CSP + no-referrer are what a

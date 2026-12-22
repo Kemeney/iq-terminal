@@ -9,21 +9,21 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://accounts.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.googleusercontent.com; font-src 'self'; connect-src https://api.hyperliquid.xyz wss://api.hyperliquid.xyz https://data-api.binance.vision https://api.kraken.com https://api.exchange.coinbase.com https://api.bybit.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://accounts.google.com https://www.gstatic.com https://infinitequant.app https://*.infinitequant.app; frame-src https://iq-terminal.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'none'; form-action 'self'; manifest-src 'self'; upgrade-insecure-requests">
 <title>Infinite Quant Terminal</title>
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797937200000">
-<link rel="apple-touch-icon" href="favicon.svg?v=1797937200000">
-<link rel="stylesheet" href="styles.css?v=1797937200000">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797937800000">
+<link rel="apple-touch-icon" href="favicon.svg?v=1797937800000">
+<link rel="stylesheet" href="styles.css?v=1797937800000">
 </head>
 <body>
 
 <!-- AUTH GATE: Google sign-in + owner approval before anything else -->
 <section id="auth-gate" class="pin-gate">
   <div class="pin-card auth-card">
-    <img class="pin-icon" src="favicon.svg?v=1797937200000" alt="" width="76" height="76">
+    <img class="pin-icon" src="favicon.svg?v=1797937800000" alt="" width="76" height="76">
     <h1 class="gold pin-name">Infinite Quant Terminal</h1>
     <div id="auth-loading" class="auth-state"><span class="spinner" aria-hidden="true"></span><p class="muted">Checking sign-in…</p></div>
     <div id="auth-login" class="auth-state hidden">
       <div id="google-signin" class="gis-wrap" aria-label="Sign in with Google"><span class="muted small">Loading Google sign-in…</span></div>
-      <p class="muted small auth-note">Access needs owner approval. Your PIN and webhook stay in your own browser.</p>
+      <p class="muted small auth-note">Access needs owner approval. PIN/webhook stay in your browser unless you enable encrypted sync.</p>
     </div>
     <div id="auth-waiting" class="auth-state hidden">
       <p class="auth-status">⏳ Waiting for owner approval</p>
@@ -44,7 +44,7 @@
 <!-- PIN GATE: shown only after Google sign-in + owner approval -->
 <section id="pin-gate" class="pin-gate hidden">
   <div class="pin-card">
-    <img class="pin-icon" src="favicon.svg?v=1797937200000" alt="" width="76" height="76">
+    <img class="pin-icon" src="favicon.svg?v=1797937800000" alt="" width="76" height="76">
     <h1 class="gold pin-name">Infinite Quant Terminal</h1>
     <form id="unlock-form" novalidate>
       <div class="pin-field">
@@ -58,6 +58,7 @@
       </div>
       <button type="submit" id="pin-submit" class="primary big">Unlock</button>
     </form>
+    <p id="pin-note" class="muted small pin-note"></p>
     <p id="pin-message" class="message pin-msg" role="status" aria-live="polite"></p>
     <button type="button" id="pin-reset" class="reset-link hidden">Forgot PIN? Reset</button>
   </div>
@@ -65,7 +66,7 @@
 
 <dialog id="reset-dialog" aria-labelledby="reset-title">
   <h2 id="reset-title">Reset this device?</h2>
-  <p class="muted">Clears PIN + saved webhook in this browser only. Journal, results and favorites stay on this device.</p>
+  <p class="muted">Clears PIN + saved webhook in this browser and deletes the encrypted cloud copy (if sync was on). Journal, results and favorites stay on this device.</p>
   <div class="dialog-actions">
     <button id="reset-cancel" class="ghost">Cancel</button>
     <button id="reset-confirm" class="danger">Reset</button>
@@ -76,7 +77,7 @@
 <main id="app" class="shell hidden">
   <header class="topbar">
     <div class="brand-row">
-      <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797937200000" alt="" width="42" height="42"><h1 class="gold title">Infinite Quant Terminal</h1></div>
+      <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797937800000" alt="" width="42" height="42"><h1 class="gold title">Infinite Quant Terminal</h1></div>
       <div id="user-chip" class="user-chip hidden"><img id="user-avatar" alt="" width="28" height="28"><span id="user-name"></span><button type="button" id="sign-out" class="ghost small-btn" title="Sign out">Sign out</button></div>
     </div>
     <div class="controls-row">
@@ -302,7 +303,7 @@
 
     <article class="panel" data-collapse="webhook" data-default="open">
       <div class="panel-head"><h2>Webhook</h2><span id="webhook-badge" class="badge">Not set</span></div>
-      <p class="muted">Paste your IQ webhook URL once. Saved only in this browser on this device — never in the GitHub code.</p>
+      <p class="muted">Paste your IQ webhook URL once. Saved in this browser — or encrypted to Firebase if you enable sync in Settings. Never in the GitHub code.</p>
       <form id="webhook-form">
         <label for="webhook-url">Webhook URL</label>
         <input id="webhook-url" type="url" placeholder="https://…" autocomplete="off" spellcheck="false">
@@ -322,7 +323,7 @@
         <li>Levels: SL 1R, TP1 2R, TP2 4R, where R = 1h ATR(14).</li>
         <li>MANUAL: confirm before every send. AUTO (only while open + unlocked): sends BUY/SELL from the selected Signal Style for selected + favorite pairs, max 3 open, one per pair, no duplicates. Locks back to MANUAL.</li>
         <li>Price updates every 5s, chart/signal every 30s while unlocked; locks after 5 idle minutes. SL/TP hit: AUTO auto-sends Close; MANUAL asks you to tap Close.</li>
-        <li>Sharing the link is safe — PIN/webhook stay in each person's browser.</li>
+        <li>Sharing the link is safe — each person signs in, needs your approval, and uses their own PIN/webhook.</li>
       </ul>
       <details class="settings" open>
         <summary>Settings</summary>
@@ -333,12 +334,24 @@
         <p class="message balance-msg" role="status"></p>
         <p class="muted small">Used only to estimate $ PnL in this terminal. Verify real balance/equity in IQ.</p>
       </details>
+      <details class="settings" open>
+        <summary>Encrypted PIN/webhook sync</summary>
+        <p class="muted small" id="vault-status">Encrypted sync OFF.</p>
+        <p class="muted small">Your webhook is encrypted in this browser with a key from your PIN (6+ digits) before upload — Firebase stores only ciphertext. On a new device: sign in, enter PIN, webhook restored. While sync is on, the webhook lives in memory only and clears on lock.</p>
+        <label for="vault-pin">PIN (6–12 digits)</label>
+        <input id="vault-pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" minlength="6" maxlength="12" placeholder="Your PIN">
+        <div class="inline">
+          <button id="vault-enable" type="button" class="primary small-btn">Enable encrypted sync</button>
+          <button id="vault-disable" type="button" class="ghost small-btn hidden">Disable + delete cloud copy</button>
+        </div>
+        <p id="vault-message" class="message" role="status"></p>
+      </details>
       <details class="settings">
         <summary>Change PIN</summary>
         <form id="change-pin-form">
           <label for="current-pin">Current PIN</label>
           <input id="current-pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" minlength="4" maxlength="12" required>
-          <label for="new-pin">New PIN (4–12 digits)</label>
+          <label for="new-pin">New PIN (4–12 digits; 6+ for encrypted sync)</label>
           <input id="new-pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="new-password" minlength="4" maxlength="12" required>
           <button type="submit" class="ghost">Change PIN</button>
         </form>
@@ -379,6 +392,6 @@
   </div>
 </dialog>
 
-<script src="app.js?v=1797937200000" defer></script>
+<script src="app.js?v=1797937800000" defer></script>
 </body>
 </html>
