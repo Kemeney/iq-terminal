@@ -70,6 +70,33 @@ function fmt(n, pair = "") {
   return n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 
+/* ---------- Leverage presets (shared banner + manual) ----------
+   IQ per-pair cap is 0.25x: 0.30x/0.50x presets are selectable for display
+   but Send/AUTO are blocked with a clear warning — never silently clamped. */
+const LEVERAGE_PRESETS = [0.01, 0.05, 0.10, 0.20, 0.30, 0.50];
+const LEVERAGE_CAP = 0.25;
+let selectedLeverage = 0.10;
+function leverageAllowed(v) { return v > 0 && v <= LEVERAGE_CAP; }
+function setLeverage(v) {
+  if (!LEVERAGE_PRESETS.includes(v)) return;
+  selectedLeverage = v;
+  renderLeveragePresets();
+  updateBannerSend();
+  renderPreview();
+}
+function renderLeveragePresets() {
+  for (const id of ["#banner-lev-presets", "#manual-lev-presets"]) {
+    const box = $(id); if (!box) continue;
+    box.innerHTML = LEVERAGE_PRESETS.map((v) =>
+      `<button type="button" class="lev-chip${v === selectedLeverage ? " active" : ""}${v > LEVERAGE_CAP ? " over" : ""}" data-lev="${v}" aria-pressed="${v === selectedLeverage}" title="${v.toFixed(2)}x${v > LEVERAGE_CAP ? " — above IQ 0.25x cap" : ""}">${v.toFixed(2)}</button>`).join("");
+    box.querySelectorAll(".lev-chip").forEach((b) => b.addEventListener("click", () => setLeverage(Number(b.dataset.lev))));
+  }
+  const over = !leverageAllowed(selectedLeverage);
+  for (const id of ["#lev-warning", "#manual-lev-warning"]) {
+    const w = $(id); if (w) w.classList.toggle("hidden", !over);
+  }
+}
+
 /* ---------- PIN gate ---------- */
 async function hashPin(pin, salt) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${salt}:${pin}`));
@@ -294,7 +321,8 @@ function computeSignal(pair, byTF) {
   for (const tf of ["15m", "1h", "4h"]) {
     trends[tf] = tfTrend(byTF[tf]);
     const t = trends[tf];
-    reasons.push({ text: `${tf}: EMA21 ${t.e21 > t.e89 ? ">" : "<"} EMA89 · price ${t.price > t.e21 ? "above" : "below"} EMA21 → ${t.dir.toUpperCase()}`,
+    reasons.push({ text: `${tf} ${t.dir === "up" ? "▲" : t.dir === "down" ? "▼" : "◆"} ${t.dir.toUpperCase()}`,
+      title: `${tf}: EMA21 ${t.e21 > t.e89 ? ">" : "<"} EMA89 · price ${t.price > t.e21 ? "above" : "below"} EMA21`,
       cls: t.dir === "up" ? "up" : t.dir === "down" ? "down" : "" });
   }
   /* Volatility gate on 1h ATR% vs its recent median */
@@ -304,7 +332,8 @@ function computeSignal(pair, byTF) {
   const hist = atrs.slice(-60).filter((x, i) => x != null).map((x, i, arr) => (x / price) * 100);
   const med = median(hist), ratio = med ? atrPct / med : 1;
   const volOk = ratio <= 1.8 && ratio >= 0.4;
-  reasons.push({ text: `Volatility: 1h ATR ${atrPct.toFixed(3)}% (${ratio.toFixed(2)}× median) → ${volOk ? "NORMAL" : "ABNORMAL"}`,
+  reasons.push({ text: `Vol ${volOk ? "NORMAL" : "ABNORMAL"} · ${ratio.toFixed(2)}×`,
+    title: `Volatility: 1h ATR ${atrPct.toFixed(3)}% (${ratio.toFixed(2)}× median)`,
     cls: volOk ? "" : "down" });
 
   const dirs = ["15m", "1h", "4h"].map((tf) => trends[tf].dir);
@@ -318,7 +347,7 @@ function computeSignal(pair, byTF) {
   if (side && lastAtr > 0) {
     const ext = Math.abs(price - trends["1h"].e21) / lastAtr;
     if (ext > 2.5) {
-      reasons.push({ text: `Extension: price ${ext.toFixed(1)}× ATR from 1h EMA21 → TOO FAR, do not chase`, cls: "down" });
+      reasons.push({ text: `Extension ${ext.toFixed(1)}× ATR · TOO FAR`, title: "Price too far from 1h EMA21 — do not chase", cls: "down" });
       verdict = "NO TRADE"; side = null; why = "Trend agrees but price is overextended — wait for a pullback toward EMA21.";
     }
   }
@@ -335,13 +364,13 @@ function renderSignal(sig, feedLabel) {
   banner.className = `banner ${sig.verdict === "BUY" ? "buy" : sig.verdict === "SELL" ? "sell" : "neutral"}`;
   $("#verdict").textContent = sig.verdict;
   $("#signal-pair").textContent = `${sig.pair} · feed: ${feedLabel || "—"}${sig.why ? " · " + sig.why : ""}`;
-  $("#signal-reasons").innerHTML = sig.reasons.map((r) => `<span class="${r.cls}">${r.text}</span>`).join("");
+  $("#signal-reasons").innerHTML = sig.reasons.map((r) => `<span class="${r.cls}" title="${r.title || ""}">${r.text}</span>`).join("");
   if (sig.side && sig.R > 0) {
     const dir = sig.side === "LONG" ? 1 : -1, e = sig.entry, R = sig.R;
-    const lvl = (name, v) => `<div><b>${name}</b>${fmt(v)}</div>`;
+    const lvl = (name, v, cls) => `<div class="${cls}"><b>${name}</b>${fmt(v)}</div>`;
     $("#signal-levels").innerHTML =
-      lvl("Entry (ref)", e) + lvl("SL · 1R", e - dir * R) + lvl("TP1 · 2R", e + dir * 2 * R) +
-      lvl("TP2 · 4R", e + dir * 4 * R) + lvl("R = 1h ATR(14)", R);
+      lvl("Entry", e, "lvl-entry") + lvl("SL · 1R", e - dir * R, "lvl-sl") + lvl("TP1 · 2R", e + dir * 2 * R, "lvl-tp") +
+      lvl("TP2 · 4R", e + dir * 4 * R, "lvl-tp2") + lvl("R · ATR", R, "lvl-r");
   } else $("#signal-levels").innerHTML = "";
   const st = sig.strength || 0;
   $("#strength-fill").style.width = st + "%";
@@ -350,9 +379,11 @@ function renderSignal(sig, feedLabel) {
 }
 function updateBannerSend() {
   const btn = $("#banner-send");
-  btn.disabled = !(unlocked && signal.side && webhook());
-  btn.textContent = signal.side ? `Send ${signal.side} to webhook` : "Send to webhook";
-  if (signal.side && !webhook()) msg("#banner-message", "Save your webhook URL below first, then send.", "error");
+  const over = !leverageAllowed(selectedLeverage);
+  btn.disabled = !(unlocked && signal.side && webhook() && !over);
+  btn.textContent = signal.side ? `Send ${signal.side} ${selectedLeverage.toFixed(2)}x` : "Send to webhook";
+  if (signal.side && over) msg("#banner-message", `${selectedLeverage.toFixed(2)}x is above the IQ 0.25x cap — send blocked. Pick 0.20x or lower.`, "error");
+  else if (signal.side && !webhook()) msg("#banner-message", "Save your webhook URL below first, then send.", "error");
   else if (signal.side) msg("#banner-message", "");
 }
 
@@ -839,6 +870,7 @@ $("#mode-manual").addEventListener("click", () => { mode = "MANUAL"; renderMode(
 $("#mode-auto").addEventListener("click", () => {
   if (mode === "AUTO") return;
   if (!webhook()) { msg("#banner-message", "Save your webhook URL first, then turn on AUTO.", "error"); return; }
+  if (!leverageAllowed(selectedLeverage)) { msg("#banner-message", `${selectedLeverage.toFixed(2)}x is above the IQ 0.25x cap — AUTO blocked. Pick 0.20x or lower.`, "error"); return; }
   $("#auto-dialog").showModal();
 });
 $("#auto-cancel").addEventListener("click", () => $("#auto-dialog").close());
@@ -860,8 +892,8 @@ function autoDecision(open, pair, side) {
 async function maybeAutoSend(sig) {
   if (mode !== "AUTO" || !unlocked || !webhook()) return;
   if (!autoDecision(openPositions(), sig.pair, sig.side)) return;
-  const leverage = Math.round(Number($("#banner-leverage").value) * 100) / 100;
-  if (!(leverage > 0 && leverage <= 0.25)) return;
+  const leverage = selectedLeverage;
+  if (!leverageAllowed(leverage)) { msg("#banner-message", `AUTO blocked: ${leverage.toFixed(2)}x is above the IQ 0.25x cap.`, "error"); return; }
   await sendPayload(
     { pair: sig.pair, side: sig.side, leverage, target_leverage: sig.side === "LONG" ? leverage : -leverage },
     { mode: "AUTO", msgSel: "#banner-message", entry: sig.entry, levels: sig.levels || null });
@@ -887,19 +919,22 @@ function manualPayload() {
   const pair = selectedPair();
   const side = document.querySelector('input[name="side"]:checked').value;
   if (side === "CLOSE") return { pair, side, leverage: 0, target_leverage: 0 };
-  const leverage = Math.round(Number($("#leverage").value) * 100) / 100;
+  const leverage = selectedLeverage;
   return { pair, side, leverage, target_leverage: side === "LONG" ? leverage : -leverage };
 }
 function renderPreview() {
   $("#preview").textContent = JSON.stringify(manualPayload(), null, 2);
   const close = document.querySelector('input[name="side"]:checked').value === "CLOSE";
-  $("#leverage").disabled = close; $("#leverage-range").disabled = close;
+  const presets = $("#manual-lev-presets");
+  if (presets) presets.classList.toggle("lev-disabled", close);
+  const warn = $("#manual-lev-warning");
+  if (warn) warn.classList.toggle("hidden", close || leverageAllowed(selectedLeverage));
 }
 function validatePayload(p, msgSel) {
   if (!p.pair) { msg(msgSel, "Select a pair first.", "error"); return false; }
   if (BLOCKED.has(p.pair)) { msg(msgSel, `${p.pair} is data-only on IQ and cannot be sent.`, "error"); return false; }
-  if (p.side !== "CLOSE" && !(p.leverage > 0 && p.leverage <= 0.25)) {
-    msg(msgSel, "Leverage must be above 0 and at most 0.25x.", "error"); return false;
+  if (p.side !== "CLOSE" && !leverageAllowed(p.leverage)) {
+    msg(msgSel, `${Number(p.leverage).toFixed(2)}x is above the IQ 0.25x cap — send blocked. Pick 0.20x or lower.`, "error"); return false;
   }
   if (!webhook()) { msg(msgSel, "Save your webhook URL first (below).", "error"); return false; }
   return true;
@@ -957,7 +992,7 @@ async function sendPayload(p, { mode: sendMode = "MANUAL", msgSel = "#send-messa
 $("#signal-form").addEventListener("submit", (e) => { e.preventDefault(); askConfirm(manualPayload(), "#send-message"); });
 $("#banner-send").addEventListener("click", () => {
   if (!signal.side) return;
-  const leverage = Math.round(Number($("#banner-leverage").value) * 100) / 100;
+  const leverage = selectedLeverage;
   askConfirm({ pair: signal.pair, side: signal.side, leverage,
     target_leverage: signal.side === "LONG" ? leverage : -leverage }, "#banner-message");
 });
@@ -971,9 +1006,7 @@ $("#confirm-send").addEventListener("click", async () => {
     entry: p.pair === signal.pair && signal.entry ? signal.entry : (priceMap[p.pair] || null) });
 });
 document.querySelectorAll('input[name="side"]').forEach((r) => r.addEventListener("change", renderPreview));
-$("#leverage-range").addEventListener("input", (e) => { $("#leverage").value = e.target.value; $("#banner-leverage").value = e.target.value; renderPreview(); });
-$("#leverage").addEventListener("input", (e) => { $("#leverage-range").value = e.target.value; $("#banner-leverage").value = e.target.value; renderPreview(); });
-$("#banner-leverage").addEventListener("input", (e) => { $("#leverage").value = e.target.value; $("#leverage-range").value = e.target.value; renderPreview(); });
+renderLeveragePresets();
 
 
 /* ---------- Outcomes: SL/TP hits, win rate, form, calendar, PnL graph ---------- */
@@ -1352,18 +1385,25 @@ function fmtCountdown(mins) {
   if (mins == null) return "";
   return mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`;
 }
+/* Clocks shown once each: local first (labelled by its city, e.g. Manila),
+   then Manila/Dubai only when they differ from the local timezone. */
+function clockList(localTz) {
+  const city = (tz) => tz.split("/").pop().replace(/_/g, " ");
+  const list = [{ label: city(localTz), tz: localTz }];
+  for (const tz of ["Asia/Manila", "Asia/Dubai"]) {
+    if (tz !== localTz) list.push({ label: city(tz), tz });
+  }
+  return list;
+}
 function renderSessionBar() {
   const bar = $("#session-now"); if (!bar) return;
   const s = currentSession();
   const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Local";
-  bar.textContent = `● ${s.name} · crypto 24/7`;
-  $("#clock-manila").innerHTML = `Manila <b>${clockIn("Asia/Manila")}</b>`;
-  $("#clock-dubai").innerHTML = `Dubai <b>${clockIn("Asia/Dubai")}</b>`;
-  $("#clock-local").innerHTML = `${localTz.split("/").pop().replace(/_/g, " ")} <b>${clockIn(localTz)}</b>`;
+  $("#clock-chips").innerHTML = clockList(localTz)
+    .map((c) => `<span class="clock-chip">${c.label} <b>${clockIn(c.tz)}</b></span>`).join("");
+  bar.textContent = s.name;
   const dot = (label, st) => `<span class="dot ${st.open ? "on" : ""}"></span>${label} ${st.open ? "open" : "closed"}${st.toChange != null ? ` · ${st.open ? "closes" : "opens"} ${fmtCountdown(st.toChange)}` : ""}`;
   $("#session-dots").innerHTML = dot("London", s.lon) + dot("New York", s.ny);
-  const sc = $("#session-clock");
-  if (sc) sc.innerHTML = `Manila ${clockIn("Asia/Manila").slice(0, 5)}<span class="dot ${s.lon.open ? "on" : ""}"></span>London<span class="dot ${s.ny.open ? "on" : ""}"></span>New York`;
 }
 
 /* Chart Entry/SL/TP lines: open sent position first, else current Entry Signal. */

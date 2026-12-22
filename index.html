@@ -7,16 +7,16 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta name="theme-color" content="#0b0e14">
 <title>IQ Terminal</title>
-<link rel="icon" type="image/svg+xml" href="favicon.svg">
-<link rel="apple-touch-icon" href="favicon.svg">
-<link rel="stylesheet" href="styles.css?v=1797927504574">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797928181828">
+<link rel="apple-touch-icon" href="favicon.svg?v=1797928181828">
+<link rel="stylesheet" href="styles.css?v=1797928181828">
 </head>
 <body>
 
 <!-- PIN GATE: everything else stays hidden until unlocked -->
 <section id="pin-gate" class="pin-gate">
   <div class="pin-card">
-    <img class="pin-icon" src="favicon.svg" alt="" width="76" height="76">
+    <img class="pin-icon" src="favicon.svg?v=1797928181828" alt="" width="76" height="76">
     <h1 class="gold pin-name">IQ Terminal</h1>
     <form id="unlock-form" novalidate>
       <div class="pin-field">
@@ -47,7 +47,7 @@
 <!-- APP: hidden until PIN unlock -->
 <main id="app" class="shell hidden">
   <header class="topbar">
-    <div class="brand"><img class="brand-icon" src="favicon.svg" alt="" width="34" height="34"><h1 class="gold title">IQ Terminal</h1></div>
+    <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797928181828" alt="" width="34" height="34"><h1 class="gold title">IQ Terminal</h1></div>
     <div class="pair-picker">
       <button type="button" id="pair-btn" aria-haspopup="listbox" aria-expanded="false" title="Choose pair"><span id="pair-btn-label">XAUUSD</span><span class="chev">▾</span></button>
       <div id="pair-panel" class="pair-panel hidden" role="listbox" aria-label="Pairs">
@@ -70,34 +70,33 @@
       <button id="mode-auto" aria-pressed="false">AUTO</button>
     </div>
     <span id="auto-badge" class="auto-badge hidden">● AUTO ON</span>
-    <span id="session-clock" class="session-clock" title="Sessions"></span>
-    <button id="lock-now" class="ghost lock-btn" title="Lock now">Lock</button>
+    <button id="lock-now" class="ghost lock-btn" title="Lock" aria-label="Lock"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><circle cx="12" cy="16" r="1.6" fill="currentColor" stroke="none"/></svg></button>
   </header>
 
   <section class="session-bar" aria-label="Sessions and clocks">
+    <span id="clock-chips" class="clock-chips"></span>
+    <span class="session-sep" aria-hidden="true"></span>
     <span id="session-now" class="session-now">—</span>
-    <span id="clock-manila" class="clock-chip"></span>
-    <span id="clock-dubai" class="clock-chip"></span>
-    <span id="clock-local" class="clock-chip"></span>
     <span id="session-dots" class="session-dots"></span>
   </section>
 
   <!-- SIGNAL BANNER AT THE TOP -->
   <section id="signal-banner" class="banner neutral" aria-live="polite">
     <div class="banner-verdict">
-      <p class="eyebrow">Entry Signal · 15m / 1h / 4h must agree</p>
+      <p class="eyebrow">Entry Signal · 15m / 1h / 4h</p>
       <div id="verdict" class="verdict">LOADING…</div>
       <div id="signal-pair" class="signal-sub"></div>
+      <div class="strength"><span>Strength</span><div class="strength-bar"><i id="strength-fill"></i></div><b id="strength-val">—</b></div>
     </div>
     <div class="banner-detail">
       <div id="signal-reasons" class="reasons"></div>
       <div id="signal-levels" class="levels"></div>
-      <div class="strength"><span>Strength</span><div class="strength-bar"><i id="strength-fill"></i></div><b id="strength-val">—</b></div>
       <p id="banner-message" class="message" role="status"></p>
     </div>
     <div class="banner-send">
-      <label for="banner-leverage">Leverage</label>
-      <span class="lev-wrap"><input id="banner-leverage" type="number" min="0.01" max="0.25" step="0.01" value="0.10" inputmode="decimal"> x</span>
+      <span class="lev-label">Leverage</span>
+      <div id="banner-lev-presets" class="lev-presets" role="group" aria-label="Leverage presets"></div>
+      <p id="lev-warning" class="lev-warning hidden">⚠ Above IQ 0.25x cap — send blocked</p>
       <button id="banner-send" class="send" disabled>Send to webhook</button>
     </div>
   </section>
@@ -213,11 +212,9 @@
           <label class="close"><input type="radio" name="side" value="CLOSE"> Close</label>
         </div>
         <p class="step"><span>3</span> Leverage</p>
-        <div class="leverage-row">
-          <input id="leverage-range" type="range" min="0.01" max="0.25" step="0.01" value="0.10" aria-label="Leverage slider">
-          <span class="lev-wrap"><input id="leverage" type="number" min="0.01" max="0.25" step="0.01" value="0.10" inputmode="decimal"> x</span>
-        </div>
-        <p class="muted small">Max 0.25x. Close sends target leverage 0.</p>
+        <div id="manual-lev-presets" class="lev-presets" role="group" aria-label="Leverage presets"></div>
+        <p id="manual-lev-warning" class="lev-warning hidden">⚠ Above IQ 0.25x cap — send blocked</p>
+        <p class="muted small">IQ cap 0.25x per pair. Close sends target leverage 0.</p>
         <h3>Payload preview</h3>
         <pre id="preview"></pre>
         <button id="review-send" type="submit" class="send wide">Review and send</button>
@@ -268,7 +265,7 @@
   <h2 id="auto-title">Turn on AUTO?</h2>
   <ul class="reset-list">
     <li>Auto-sends BUY/SELL signals to your webhook while this page is open and unlocked — selected pair + favorites.</li>
-    <li>At the banner leverage. Max <strong>3 open</strong> sent positions, one per pair, no duplicate pair+side. NO TRADE does nothing.</li>
+    <li>At the selected leverage preset (IQ cap 0.25x; 0.30x/0.50x block AUTO). Max <strong>3 open</strong> sent positions, one per pair, no duplicate pair+side. NO TRADE does nothing.</li>
     <li>Stops on lock, 5-min relock, or page close. Back to MANUAL after.</li>
     <li>HTTP 200 = accepted, not filled. Verify in IQ.</li>
   </ul>
@@ -288,6 +285,6 @@
   </div>
 </dialog>
 
-<script src="app.js?v=1797927504574" defer></script>
+<script src="app.js?v=1797928181828" defer></script>
 </body>
 </html>
