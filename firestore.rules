@@ -1,7 +1,11 @@
 rules_version = '2';
-// Infinite Quant Terminal — owner-approval gate.
+// Infinite Quant Terminal — owner-approval gate (hardened 2026-12-22).
 // Owner: vkimny@gmail.com (verified Google account). Everyone else starts
 // "pending" and cannot read/write terminal state until approved.
+// No SQL anywhere: Firestore (NoSQL) + browser localStorage only.
+// Injection defence = these rules (server-side) + client-side validation,
+// HTML escaping and a strict CSP. Client checks are UX; THESE rules are
+// the security boundary — a tampered client cannot approve itself.
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
@@ -11,31 +15,62 @@ service cloud.firestore {
         && request.auth.token.email_verified == true;
     }
     function isSelf(uid) { return signedIn() && request.auth.uid == uid; }
+    function validTime(v) { return v is number && v > 0 && v < 4102444800000; }
     function validProfile(d) {
       return d.keys().hasOnly(['email','name','photo','status','role','createdAt','lastSeen','decidedAt','decidedBy'])
         && d.email is string && d.email.size() <= 200
+        && d.email.matches('[^@\\s]+@[^@\\s]+\\.[^@\\s]+')
         && d.name is string && d.name.size() <= 200
         && d.photo is string && d.photo.size() <= 1000
+        && (d.photo == '' || d.photo.matches('https://[A-Za-z0-9.-]+\\.googleusercontent\\.com/.*'))
         && d.status in ['pending','approved','rejected']
-        && d.role in ['owner','user'];
+        && d.role in ['owner','user']
+        && (!('createdAt' in d) || validTime(d.createdAt))
+        && (!('lastSeen' in d) || validTime(d.lastSeen))
+        && (!('decidedAt' in d) || validTime(d.decidedAt))
+        && (!('decidedBy' in d) || (d.decidedBy is string && d.decidedBy.size() <= 200));
+    }
+    // Synced state: whitelisted keys, string values only, per-key size caps.
+    // Webhook URL / PIN hash are never synced and have no key here.
+    function validState(d) {
+      return d.keys().hasOnly(['data','updatedAt'])
+        && validTime(d.updatedAt)
+        && d.data is map
+        && d.data.keys().hasOnly(['journal','outcomes','favorites','style',
+             'accountBalance','sections','rgTab','feedSource'])
+        && (!('journal' in d.data) || (d.data.journal is string && d.data.journal.size() <= 600000))
+        && (!('outcomes' in d.data) || (d.data.outcomes is string && d.data.outcomes.size() <= 600000))
+        && (!('favorites' in d.data) || (d.data.favorites is string && d.data.favorites.size() <= 2000))
+        && (!('style' in d.data) || (d.data.style is string && d.data.style.size() <= 32))
+        && (!('accountBalance' in d.data) || (d.data.accountBalance is string && d.data.accountBalance.size() <= 32))
+        && (!('sections' in d.data) || (d.data.sections is string && d.data.sections.size() <= 2000))
+        && (!('rgTab' in d.data) || d.data.rgTab in ['results','growth'])
+        && (!('feedSource' in d.data) || d.data.feedSource in
+             ['hyperliquid','binance','kraken','coinbase','bybit']);
     }
 
     match /users/{uid} {
       // Create own profile only, as pending/user — except the owner account.
+      // Nobody can create themselves approved.
       allow create: if isSelf(uid) && validProfile(request.resource.data)
         && request.resource.data.email == request.auth.token.email
         && ((request.resource.data.status == 'pending' && request.resource.data.role == 'user')
             || (isOwner() && request.resource.data.status == 'approved' && request.resource.data.role == 'owner'));
       allow read: if isSelf(uid) || isOwner();
-      // Users may refresh name/photo/email/lastSeen but NEVER status/role.
-      allow update: if isOwner() && validProfile(request.resource.data)
+      // Owner decides status/role, but can never demote/reject the owner doc.
+      // Users may refresh name/photo/email/lastSeen but NEVER status/role,
+      // createdAt, decidedAt or decidedBy (diff allowlist enforces this).
+      allow update: if (isOwner() && validProfile(request.resource.data)
+            && !(resource.data.email == 'vkimny@gmail.com'
+                 && (request.resource.data.status != 'approved'
+                     || request.resource.data.role != 'owner')))
         || (isSelf(uid) && validProfile(request.resource.data)
             && request.resource.data.diff(resource.data).affectedKeys()
                  .hasOnly(['email','name','photo','lastSeen'])
             && request.resource.data.email == request.auth.token.email);
-      allow delete: if isOwner();
+      allow delete: if isOwner() && resource.data.email != 'vkimny@gmail.com';
 
-      // Synced terminal state: own uid AND approved (or owner). Size-capped.
+      // Synced terminal state: own uid AND approved (or owner).
       match /private/{doc} {
         function approved() {
           return isOwner()
@@ -43,14 +78,12 @@ service cloud.firestore {
                 && get(/databases/$(database)/documents/users/$(uid)).data.status == 'approved');
         }
         allow read: if approved();
-        allow create, update: if approved()
-          && request.resource.data.keys().hasOnly(['data','updatedAt'])
-          && request.resource.data.data is map
-          && request.resource.data.data.size() <= 20
-          && request.resource.data.updatedAt is number;
+        allow create, update: if approved() && doc == 'state'
+          && validState(request.resource.data);
         allow delete: if isSelf(uid) || isOwner();
       }
     }
+    // Everything else: denied. No wildcard reads or writes.
     match /{document=**} { allow read, write: if false; }
   }
 }

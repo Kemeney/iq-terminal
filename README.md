@@ -137,3 +137,49 @@ authDomain iframe/redirect handler, which fails with `auth/internal-error` on
 github.io. Required once in Google Cloud Console → APIs & Services →
 Credentials → the web OAuth client: add `https://xaugorithm.github.io` to
 **Authorized JavaScript origins**.
+
+## Security model (hardened 2026-12-22)
+
+**There is no SQL database** — so classic SQL injection does not apply.
+Storage is Firestore (NoSQL) for login/approval/sync and browser
+localStorage for PIN hash + webhook. The equivalent attack classes are
+handled as follows:
+
+- **Access control (server-side):** Firestore rules in `firestore.rules`
+  are the boundary. New users are `pending`; only the verified owner
+  account can approve/reject/revoke; a user can never change their own
+  status/role, read another user's doc, or write synced state before
+  approval. Field allowlists, type checks and size caps on every write;
+  everything outside `users/{uid}` is denied. Republish rules after any
+  change (Console → Firestore → Rules → Publish).
+- **XSS / injection:** all user/cloud/journal/admin strings are
+  HTML-escaped or set via `textContent`; no `eval`, no inline handlers.
+  Cloud sync data is sanitized on load and upload (pair/side/style/feed
+  enums, finite numbers, capped arrays, whitelisted keys) so a poisoned
+  cloud doc cannot inject markup or payload fields. Profile photos are
+  accepted only from `*.googleusercontent.com`.
+- **Webhook payload:** the only object that can be sent is rebuilt from
+  validated fields as `{pair, side, leverage, target_leverage}` — side is
+  LONG/SHORT/CLOSE, leverage finite and ≤0.25x (CLOSE = 0), blocked pairs
+  refused, extra fields dropped. Webhook URL must be https on
+  `infinitequant.app` (or a subdomain), no userinfo/IP/localhost, and is
+  revalidated before every send. It lives only in that browser's
+  localStorage — never synced, never in this repo. Risk: anyone with the
+  unlocked device/browser profile can send as that user; the PIN + 5-min
+  relock + sign-out mitigate, they do not eliminate it.
+- **CSP:** strict meta CSP — scripts only self + gstatic (pinned Firebase
+  SDK 12.6.0) + accounts.google.com (official GIS); `connect-src` is an
+  explicit allowlist (feed APIs, Firestore/Auth endpoints, infinitequant
+  webhook hosts) instead of `https:`; frames only Firebase auth + Google;
+  images self/data/googleusercontent; object/base locked; no-referrer.
+- **PIN/session:** PBKDF2-HMAC-SHA256 310k iterations, salted, 3 wrong =
+  24h cooldown, 5-min inactivity relock. Sign-out/revoke locks the
+  terminal, stops AUTO, and clears admin list/quotes from the page.
+  Nothing sensitive is written to the console.
+- **Honest limits:** GitHub Pages cannot set response headers, so no
+  X-Frame-Options/frame-ancestors (clickjacking), HSTS or
+  X-Content-Type-Options control — meta CSP + no-referrer are what a
+  static Pages site can do. The PIN is a casual device lock, not account
+  security; real access control is Google sign-in + owner approval +
+  Firestore rules. Moving to Firebase Hosting would add real headers and
+  same-site auth if that ever matters more than the github.io link.

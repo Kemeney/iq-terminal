@@ -7,18 +7,18 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta name="theme-color" content="#0b0e14">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://accounts.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.googleusercontent.com; connect-src https: wss:; frame-src https://iq-terminal.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://accounts.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.googleusercontent.com; font-src 'self'; connect-src https://api.hyperliquid.xyz wss://api.hyperliquid.xyz https://data-api.binance.vision https://api.kraken.com https://api.exchange.coinbase.com https://api.bybit.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://accounts.google.com https://www.gstatic.com https://infinitequant.app https://*.infinitequant.app; frame-src https://iq-terminal.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'none'; form-action 'self'; manifest-src 'self'; upgrade-insecure-requests">
 <title>Infinite Quant Terminal</title>
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797936600000">
-<link rel="apple-touch-icon" href="favicon.svg?v=1797936600000">
-<link rel="stylesheet" href="styles.css?v=1797936600000">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=1797937200000">
+<link rel="apple-touch-icon" href="favicon.svg?v=1797937200000">
+<link rel="stylesheet" href="styles.css?v=1797937200000">
 </head>
 <body>
 
 <!-- AUTH GATE: Google sign-in + owner approval before anything else -->
 <section id="auth-gate" class="pin-gate">
   <div class="pin-card auth-card">
-    <img class="pin-icon" src="favicon.svg?v=1797936600000" alt="" width="76" height="76">
+    <img class="pin-icon" src="favicon.svg?v=1797937200000" alt="" width="76" height="76">
     <h1 class="gold pin-name">Infinite Quant Terminal</h1>
     <div id="auth-loading" class="auth-state"><span class="spinner" aria-hidden="true"></span><p class="muted">Checking sign-in…</p></div>
     <div id="auth-login" class="auth-state hidden">
@@ -44,7 +44,7 @@
 <!-- PIN GATE: shown only after Google sign-in + owner approval -->
 <section id="pin-gate" class="pin-gate hidden">
   <div class="pin-card">
-    <img class="pin-icon" src="favicon.svg?v=1797936600000" alt="" width="76" height="76">
+    <img class="pin-icon" src="favicon.svg?v=1797937200000" alt="" width="76" height="76">
     <h1 class="gold pin-name">Infinite Quant Terminal</h1>
     <form id="unlock-form" novalidate>
       <div class="pin-field">
@@ -76,7 +76,7 @@
 <main id="app" class="shell hidden">
   <header class="topbar">
     <div class="brand-row">
-      <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797936600000" alt="" width="42" height="42"><h1 class="gold title">Infinite Quant Terminal</h1></div>
+      <div class="brand"><img class="brand-icon" src="favicon.svg?v=1797937200000" alt="" width="42" height="42"><h1 class="gold title">Infinite Quant Terminal</h1></div>
       <div id="user-chip" class="user-chip hidden"><img id="user-avatar" alt="" width="28" height="28"><span id="user-name"></span><button type="button" id="sign-out" class="ghost small-btn" title="Sign out">Sign out</button></div>
     </div>
     <div class="controls-row">
@@ -379,6 +379,6 @@
   </div>
 </dialog>
 
-<script src="app.js?v=1797936600000" defer></script>
+<script src="app.js?v=1797937200000" defer></script>
 </body>
 </html>

@@ -73,7 +73,7 @@ function safeSet(k, v) {
   }
   return true;
 }
-function msg(sel, text, kind = "") { const e = $(sel); if (e) { e.textContent = text; e.className = `message ${kind}`.trim(); } }
+function msg(sel, text, kind = "") { const e = $(sel); if (e) { e.textContent = text; e.className = `message ${["error","success"].includes(kind) ? kind : ""}`.trim(); } }
 function webhook() { return localStorage.getItem(LS.webhook) || ""; }
 /* Editable account balance: $ estimates rescale from stored % (default $10,000). */
 const DEFAULT_BALANCE = 10000;
@@ -201,7 +201,7 @@ function showApp() {
   $("#app").classList.remove("hidden");
   armRelock();
   for (const fn of [syncPairBtn, renderAccountBalance, renderWebhook, renderPreview, renderMode, renderStyleBar, renderFavorites, renderPositions, renderFeedSources]) {
-    try { fn(); } catch (e) { console.error("render failed", fn.name, e); }
+    try { fn(); } catch { /* one panel must not block unlock */ }
   }
   requestAnimationFrame(() => { if (unlocked) loadAll(); }); // after unhide layout, so canvas has real size
   setTimeout(() => { if (unlocked && !loadInFlight) rankMarkets(); }, 6000); // scan last: it must never starve chart/signal
@@ -357,6 +357,10 @@ function validWebhook(u) {
     const h = url.hostname.toLowerCase();
     if (!h || h === "localhost" || h.endsWith(".local") || h.endsWith(".internal") ||
         /^\d+\.\d+\.\d+\.\d+$/.test(h) || h.includes(":")) return null;
+    /* IQ webhooks only: CSP connect-src allows infinitequant.app hosts only,
+       so any other host could never be sent to — reject it up front. */
+    if (h !== "infinitequant.app" && !h.endsWith(".infinitequant.app")) return null;
+    if (url.href.length > 2048) return null;
     return url.href;
   } catch { return null; }
 }
@@ -372,7 +376,7 @@ function renderWebhook() {
 $("#webhook-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const url = validWebhook($("#webhook-url").value);
-  if (!url) { msg("#webhook-message", "Paste a valid public https webhook URL.", "error"); return; }
+  if (!url) { msg("#webhook-message", "Paste your IQ https webhook URL (infinitequant.app).", "error"); return; }
   safeSet(LS.webhook, url); $("#webhook-url").value = "";
   msg("#webhook-message", "Saved in this browser only.", "success"); renderWebhook();
 });
@@ -1783,7 +1787,7 @@ function favorites() {
     if (Array.isArray(f)) {
       /* Migrate superseded names: NAS100 -> XYZ100USD, US30 -> SP500USD; drop junk */
       const migrated = [...new Set(f.map((x) => x === "NAS100" ? "XYZ100USD" : x === "US30" ? "SP500USD" : x)
-        .filter((x) => typeof x === "string" && PAIR_RE.test(x)))];
+        .filter((x) => typeof x === "string" && PAIR_RE.test(x) && !BLOCKED.has(x)))].slice(0, 50);
       if (migrated.join() !== f.join()) saveFavorites(migrated);
       return migrated;
     }
@@ -1866,15 +1870,19 @@ function cleanJournalEntry(e) {
   if (!e || typeof e !== "object" || !PAIR_RE.test(e.pair || "") || !SIDES.has(e.side)) return null;
   const lv = e.levels && [e.levels.sl, e.levels.tp1].every((x) => fin(x) > 0)
     ? { sl: +e.levels.sl, tp1: +e.levels.tp1, tp2: fin(e.levels.tp2) > 0 ? +e.levels.tp2 : null, R: fin(e.levels.R) } : null;
-  return { id: typeof e.id === "string" ? e.id : null, t: fin(e.t, 0), pair: e.pair, side: e.side,
-    leverage: Math.max(0, Math.min(1, fin(e.leverage, 0))), entry: fin(e.entry) > 0 ? +e.entry : null,
-    mode: e.mode === "AUTO" ? "AUTO" : "MANUAL", status: fin(e.status, 0),
+  const t = fin(e.t, 0);
+  return { id: typeof e.id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(e.id) ? e.id : null,
+    t: t > 0 && t < 4102444800000 ? t : 0, pair: e.pair, side: e.side,
+    leverage: e.side === "CLOSE" ? 0 : Math.max(0, Math.min(1, fin(e.leverage, 0))),
+    entry: fin(e.entry) > 0 && fin(e.entry) < 1e12 ? +e.entry : null,
+    mode: e.mode === "AUTO" ? "AUTO" : "MANUAL",
+    status: Math.max(0, Math.min(599, Math.floor(fin(e.status, 0)))),
     style: STYLE_IDS.includes(e.style) ? e.style : null, levels: lv };
 }
 function journal() {
   try {
     const j = JSON.parse(localStorage.getItem(LS.journal) || "[]");
-    return Array.isArray(j) ? j.map(cleanJournalEntry).filter(Boolean) : [];
+    return Array.isArray(j) ? j.slice(-1000).map(cleanJournalEntry).filter(Boolean) : [];
   } catch { return []; }
 }
 function recordJournal(entry) {
@@ -2087,20 +2095,35 @@ function renderPreview() {
   const warn = $("#manual-lev-warning");
   if (warn) warn.classList.toggle("hidden", close || leverageAllowed(selectedLeverage));
 }
+/* Strict payload gate: the ONLY shape that can reach the webhook is
+   {pair, side, leverage, target_leverage} rebuilt from validated fields —
+   extra/injected fields in any caller object are dropped, never forwarded. */
+function cleanPayload(p) {
+  if (!p || typeof p !== "object" || Array.isArray(p)) return null;
+  if (typeof p.pair !== "string" || !PAIR_RE.test(p.pair) || BLOCKED.has(p.pair)) return null;
+  if (!["LONG", "SHORT", "CLOSE"].includes(p.side)) return null;
+  if (p.side === "CLOSE") return { pair: p.pair, side: "CLOSE", leverage: 0, target_leverage: 0 };
+  const lev = Number(p.leverage);
+  if (!Number.isFinite(lev) || !leverageAllowed(lev)) return null;
+  const leverage = Math.round(lev * 10000) / 10000;
+  return { pair: p.pair, side: p.side, leverage,
+    target_leverage: p.side === "LONG" ? leverage : -leverage };
+}
 function validatePayload(p, msgSel) {
-  if (!p.pair || !PAIR_RE.test(p.pair)) { msg(msgSel, "Pair must be 3–14 letters/numbers (e.g. XAUUSD).", "error"); return false; }
+  if (!p || typeof p.pair !== "string" || !PAIR_RE.test(p.pair)) { msg(msgSel, "Pair must be 3–14 letters/numbers (e.g. XAUUSD).", "error"); return false; }
   if (BLOCKED.has(p.pair)) { msg(msgSel, `${p.pair} is data-only on IQ and cannot be sent.`, "error"); return false; }
-  if (p.side !== "CLOSE" && !leverageAllowed(p.leverage)) {
-    msg(msgSel, `${Number(p.leverage).toFixed(2)}x is above the IQ 0.25x cap — send blocked. Pick 0.20x or lower.`, "error"); return false;
+  if (!["LONG", "SHORT", "CLOSE"].includes(p.side)) { msg(msgSel, "Side must be LONG, SHORT or CLOSE.", "error"); return false; }
+  if (p.side !== "CLOSE" && !leverageAllowed(Number(p.leverage))) {
+    msg(msgSel, "Leverage must be above 0 and at most the IQ 0.25x cap — send blocked.", "error"); return false;
   }
-  if (!validWebhook(webhook())) { msg(msgSel, "Save a valid https webhook URL first (below).", "error"); return false; }
+  if (!validWebhook(webhook())) { msg(msgSel, "Save your IQ https webhook URL first (below).", "error"); return false; }
   return true;
 }
 function askConfirm(p, msgSel) {
   if (!validatePayload(p, msgSel)) return;
   pendingPayload = p; pendingMsgSel = msgSel; pendingAction = null;
   $("#confirm-title").textContent = "Confirm signal";
-  $("#confirm-preview").textContent = JSON.stringify(p, null, 2);
+  $("#confirm-preview").textContent = JSON.stringify(cleanPayload(p) || p, null, 2);
   $("#confirm-dialog").showModal();
 }
 function askConfirmAction(title, payload, action) {
@@ -2129,14 +2152,16 @@ async function sendPayload(p, { mode: sendMode = "MANUAL", msgSel = "#send-messa
   try { return await sendPayloadInner(p, { mode: sendMode, msgSel, entry, levels, outcomeFor, style }); }
   finally { sendsInFlight.delete(p.pair); }
 }
-async function sendPayloadInner(p, { mode: sendMode = "MANUAL", msgSel = "#send-message", entry = null, levels = undefined, outcomeFor = null, style = null } = {}) {
+async function sendPayloadInner(rawP, { mode: sendMode = "MANUAL", msgSel = "#send-message", entry = null, levels = undefined, outcomeFor = null, style = null } = {}) {
+  if (!validatePayload(rawP, msgSel)) return { ok: false, status: 0 };
+  const p = cleanPayload(rawP);
+  if (!p) { msg(msgSel, "Signal blocked: invalid pair/side/leverage.", "error"); return { ok: false, status: 0 }; }
   const prevOpen = openPositions()[p.pair] || null;
-  if (!validatePayload(p, msgSel)) return { ok: false, status: 0 };
   msg(msgSel, `${sendMode === "AUTO" ? "AUTO sending" : "Sending"} ${p.pair} ${p.side}…`);
   let status = 0, ok = false;
   try {
     const res = await fetch(validWebhook(webhook()), {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p),
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cleanPayload(p)),
       signal: fetchTimeout(10000),
     });
     status = res.status; ok = res.ok;
@@ -2182,12 +2207,21 @@ function outcomes() {
     const o = JSON.parse(localStorage.getItem(LS.outcomes) || "[]");
     if (!Array.isArray(o)) return [];
     /* % is source of truth; $ always recomputed on current account balance. */
-    return o.filter((x) => x && typeof x === "object" && PAIR_RE.test(x.pair || "") &&
-        ["W", "L", "B"].includes(x.result) && fin(x.t) > 0)
-      .map((x) => { const pct = outcomePct(x); return { ...x,
+    return o.slice(-1000).filter((x) => x && typeof x === "object" && !Array.isArray(x) &&
+        PAIR_RE.test(x.pair || "") && ["W", "L", "B"].includes(x.result) &&
+        fin(x.t) > 0 && fin(x.t) < 4102444800000)
+      .map((x) => { const pct = outcomePct(x); return {
+        id: typeof x.id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(x.id) ? x.id : null,
+        journalId: typeof x.journalId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(x.journalId) ? x.journalId : null,
+        t: fin(x.t), pair: x.pair, result: x.result,
         side: x.side === "SHORT" ? "SHORT" : "LONG",
         hit: ["TP1", "TP2", "SL", "MANUAL"].includes(x.hit) ? x.hit : "MANUAL",
         style: STYLE_IDS.includes(x.style) ? x.style : null,
+        leverage: Math.max(0, Math.min(1, fin(x.leverage, 0))),
+        entry: fin(x.entry) > 0 ? +x.entry : null, exit: fin(x.exit) > 0 ? +x.exit : null,
+        mode: x.mode === "AUTO" ? "AUTO" : "MANUAL",
+        manual: x.manual === true, closeSent: x.closeSent === true,
+        openT: fin(x.openT) > 0 && fin(x.openT) < fin(x.t) ? fin(x.openT) : null,
         pnlPct: pct, pnlUsd: usdFromPct(pct) }; });
   } catch { return []; }
 }
@@ -2195,7 +2229,7 @@ function saveOutcomes(o) { safeSet(LS.outcomes, JSON.stringify(o.slice(-500))); 
 function toast(text, kind = "") {
   const box = $("#toasts"); if (!box) return;
   const el = document.createElement("div");
-  el.className = `toast ${kind}`; el.textContent = text;
+  el.className = `toast ${["error","success","win","loss"].includes(kind) ? kind : ""}`; el.textContent = text;
   box.appendChild(el);
   setTimeout(() => el.remove(), 7000);
   if (navigator.vibrate) navigator.vibrate(kind === "win" ? [60, 40, 60] : 80);
@@ -2343,9 +2377,9 @@ function renderCalendar() {
   $("#calendar").innerHTML = html;
   const sel = calSelected && agg[calSelected];
   $("#cal-day").innerHTML = calSelected
-    ? (sel ? `<b>${calSelected}</b> · net ${sel.net >= 0 ? "+" : "−"}$${Math.abs(sel.net).toFixed(2)} est.<br>` +
+    ? (sel ? `<b>${esc(calSelected)}</b> · net ${sel.net >= 0 ? "+" : "−"}$${Math.abs(sel.net).toFixed(2)} est.<br>` +
         sel.items.map((o) => `${o.result === "W" ? "🟢" : o.result === "L" ? "🔴" : "⚪"} ${esc(o.pair)} ${esc(o.side)} ${esc(o.hit)} ${o.pnlUsd >= 0 ? "+" : "−"}$${Math.abs(o.pnlUsd).toFixed(2)}`).join("<br>")
-      : `<b>${calSelected}</b> · no closed signals.`)
+      : `<b>${esc(calSelected)}</b> · no closed signals.`)
     : "Tap a day for its signals.";
 }
 function calNav(d) {
@@ -2774,13 +2808,15 @@ async function rankMarkets(force = false) {
   }
 }
 function rankRow(r, i) {
-  const cls = r.verdict === "BUY" ? "buy" : r.verdict === "SELL" ? "sell" : "";
-  const sub = r.reason ? `strength ${r.strength}% · ${r.reason}` : `strength ${r.strength || 0}%`;
+  const verdict = ["BUY", "SELL", "NO TRADE"].includes(r.verdict) ? r.verdict : "—";
+  const strength = Math.max(0, Math.min(100, Math.round(fin(r.strength, 0))));
+  const cls = verdict === "BUY" ? "buy" : verdict === "SELL" ? "sell" : "";
+  const sub = r.reason ? `strength ${strength}% · ${String(r.reason).slice(0, 80)}` : `strength ${strength}%`;
   return `<button class="rank-row" data-rank-pair="${esc(r.pair)}" title="Open ${esc(r.pair)} — full 15m/1h/4h signal">
     <span class="rank-no">${i + 1}</span>
     <span class="rank-pair">${esc(r.pair)}<span class="sub">${esc(sub)}</span></span>
     <span class="rank-price">${r.price ? fmt(r.price) : "—"}<span class="sub ${r.changePct >= 0 ? "pos" : "neg"}">${fin(r.changePct) == null ? "" : `${r.changePct >= 0 ? "+" : ""}${Number(r.changePct).toFixed(2)}% 24h`}</span></span>
-    <span class="verdict-chip ${cls}">${esc(r.verdict)}</span></button>`;
+    <span class="verdict-chip ${cls}">${esc(verdict)}</span></button>`;
 }
 function renderRankings() {
   const favEl = $("#fav-rank"), topEl = $("#tradeable-rank");
@@ -3098,7 +3134,11 @@ function resolveSectionOpen(id, stored) {
 }
 function loadSectionState() {
   try { const s = JSON.parse(localStorage.getItem(LS.sections) || "null");
-    return s && typeof s === "object" ? s : {}; } catch { return {}; }
+    if (!s || typeof s !== "object" || Array.isArray(s)) return {};
+    const out = {};
+    for (const id of Object.keys(SECTION_DEFAULTS)) if (typeof s[id] === "boolean") out[id] = s[id];
+    return out;
+  } catch { return {}; }
 }
 /* One-time migration (2026-12-22): user wants Analytics/Webhook/Settings
    visible — drop any previously persisted collapsed choice for those three
@@ -3218,6 +3258,15 @@ let unsubProfile = null, unsubAdmin = null, cloudReady = false;
 let signInBusy = false, gisLoadPromise = null, gisInitialized = false;
 
 function isOwnerEmail(email) { return String(email || "").toLowerCase() === OWNER_EMAIL; }
+/* Profile photos: Google avatar host only — never an arbitrary URL from a
+   (possibly poisoned) Firestore doc into an <img src>. */
+function validPhotoUrl(u) {
+  try { const url = new URL(String(u || ""));
+    return url.protocol === "https:" && /(^|\.)googleusercontent\.com$/.test(url.hostname)
+      && !url.username && !url.password ? url.href : "";
+  } catch { return ""; }
+}
+const cleanText = (v, max) => String(v ?? "").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, max);
 /* Pure gate state machine (harness-tested):
    signed-out | pending | approved | rejected | owner */
 function gateState(user, profile) {
@@ -3228,11 +3277,62 @@ function gateState(user, profile) {
   if (st === "rejected") return "rejected";
   return "pending";
 }
-/* Sync payload: whitelisted keys only — webhook/PIN can never leak in. */
+/* Sync payload: whitelisted keys only — webhook/PIN can never leak in.
+   Every value is sanitized both ways: a poisoned cloud doc (or tampered
+   localStorage) cannot inject markup, payload fields or junk types. */
+function sanitizeSyncValue(name, v) {
+  if (typeof v !== "string" || v.length > 600000) return null;
+  try {
+    if (name === "journal") {
+      const j = JSON.parse(v);
+      return Array.isArray(j) ? JSON.stringify(j.slice(-1000).map(cleanJournalEntry).filter(Boolean)) : null;
+    }
+    if (name === "outcomes") {
+      const o = JSON.parse(v);
+      if (!Array.isArray(o)) return null;
+      /* reuse outcomes() whitelist by round-tripping through a temp key is
+         avoided; filter/rebuild here with the same rules */
+      return JSON.stringify(o.slice(-1000).filter((x) => x && typeof x === "object" && !Array.isArray(x) &&
+        PAIR_RE.test(x.pair || "") && ["W", "L", "B"].includes(x.result) && fin(x.t) > 0)
+        .map((x) => ({ id: typeof x.id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(x.id) ? x.id : null,
+          journalId: typeof x.journalId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(x.journalId) ? x.journalId : null,
+          t: fin(x.t), pair: x.pair, result: x.result,
+          side: x.side === "SHORT" ? "SHORT" : "LONG",
+          hit: ["TP1", "TP2", "SL", "MANUAL"].includes(x.hit) ? x.hit : "MANUAL",
+          style: STYLE_IDS.includes(x.style) ? x.style : null,
+          leverage: Math.max(0, Math.min(1, fin(x.leverage, 0))),
+          entry: fin(x.entry) > 0 ? +x.entry : null, exit: fin(x.exit) > 0 ? +x.exit : null,
+          pnlPct: outcomePct(x), mode: x.mode === "AUTO" ? "AUTO" : "MANUAL",
+          manual: x.manual === true, closeSent: x.closeSent === true,
+          openT: fin(x.openT) > 0 && fin(x.openT) < fin(x.t) ? fin(x.openT) : null })));
+    }
+    if (name === "favorites") {
+      const f = JSON.parse(v);
+      return Array.isArray(f) ? JSON.stringify([...new Set(f.filter((x) =>
+        typeof x === "string" && PAIR_RE.test(x) && !BLOCKED.has(x)))].slice(0, 50)) : null;
+    }
+    if (name === "style") return STYLE_IDS.includes(v) ? v : null;
+    if (name === "accountBalance") { const n = validBalance(v); return n ? String(n) : null; }
+    if (name === "sections") {
+      const s2 = JSON.parse(v);
+      if (!s2 || typeof s2 !== "object" || Array.isArray(s2)) return null;
+      const out = {};
+      for (const id of Object.keys(SECTION_DEFAULTS)) if (typeof s2[id] === "boolean") out[id] = s2[id];
+      return JSON.stringify(out);
+    }
+    if (name === "rgTab") return ["results", "growth"].includes(v) ? v : null;
+    if (name === "feedSource") return FEED_SOURCES.some((x) => x.id === v) ? v : null;
+  } catch { return null; }
+  return null;
+}
 function syncPayloadFromStorage(get) {
   const data = {};
-  for (const name of SYNC_KEYS) { const v = get(LS[name]); if (v != null) data[name] = String(v); }
-  return { data, updatedAt: Number(get(LS.syncUpdatedAt)) || 0 };
+  for (const name of SYNC_KEYS) {
+    const v = sanitizeSyncValue(name, get(LS[name]));
+    if (v != null) data[name] = v;
+  }
+  const at = Number(get(LS.syncUpdatedAt));
+  return { data, updatedAt: Number.isFinite(at) && at > 0 && at < 4102444800000 ? at : 0 };
 }
 function authShow(state) {
   for (const id of ["#auth-loading", "#auth-login", "#auth-waiting", "#auth-rejected"])
@@ -3248,8 +3348,9 @@ function renderUserChip() {
   chip.classList.remove("hidden");
   $("#user-name").textContent = authUser.displayName || authUser.email || "";
   const av = $("#user-avatar");
-  if (authUser.photoURL) { av.src = authUser.photoURL; av.classList.remove("hidden"); }
-  else av.classList.add("hidden");
+  const photo = validPhotoUrl(authUser.photoURL);
+  if (photo) { av.src = photo; av.classList.remove("hidden"); }
+  else { av.removeAttribute("src"); av.classList.add("hidden"); }
 }
 async function enterApproved() {
   authApproved = true;
@@ -3271,6 +3372,8 @@ function leaveApproved(state) {
   clearTimeout(syncTimer);
   if (unsubAdmin) { unsubAdmin(); unsubAdmin = null; }
   $("#admin-panel").classList.add("hidden");
+  $("#admin-users").innerHTML = "";           // no user list left in DOM
+  priceMap = {}; favQuotes = {};              // drop account-linked quotes
   if (unlocked || wasApproved) lock();       // lock() shows auth gate when not approved
   if (state === "waiting" || state === "rejected") {
     const who = `${authUser?.displayName || ""} ${authUser?.email ? "(" + authUser.email + ")" : ""}`.trim();
@@ -3282,7 +3385,7 @@ function leaveApproved(state) {
 async function ensureProfile(user) {
   const ref = fb.doc(fb.db, "users", user.uid);
   const snap = await fb.getDoc(ref);
-  const base = { email: user.email || "", name: user.displayName || "", photo: user.photoURL || "", lastSeen: Date.now() };
+  const base = { email: cleanText(user.email, 200), name: cleanText(user.displayName, 200), photo: validPhotoUrl(user.photoURL), lastSeen: Date.now() };
   if (!snap.exists()) {
     const owner = isOwnerEmail(user.email);
     await fb.setDoc(ref, { ...base, status: owner ? "approved" : "pending",
@@ -3298,19 +3401,25 @@ function startAdminListener() {
     const order = { pending: 0, approved: 1, rejected: 2 };
     const users = snap.docs.map((d) => ({ uid: d.id, ...d.data() }))
       .sort((a, b) => (order[a.status] ?? 3) - (order[b.status] ?? 3) || (a.createdAt || 0) - (b.createdAt || 0));
-    $("#admin-users").innerHTML = users.length ? users.map((u) => `
+    $("#admin-users").innerHTML = users.length ? users.map((u) => {
+      const status = ["pending", "approved", "rejected"].includes(u.status) ? u.status : "pending";
+      const photo = validPhotoUrl(u.photo);
+      const uid = /^[A-Za-z0-9_-]{1,128}$/.test(u.uid || "") ? u.uid : "";
+      return `
       <div class="admin-row">
-        ${u.photo ? `<img src="${esc(u.photo)}" alt="" width="34" height="34">` : ""}
-        <div class="admin-who"><b>${esc(u.name || "—")}${u.role === "owner" ? " 👑" : ""}</b><span>${esc(u.email || "")}</span></div>
-        <span class="status-chip ${esc(u.status || "pending")}">${esc(u.status || "pending")}</span>
+        ${photo ? `<img src="${esc(photo)}" alt="" width="34" height="34" referrerpolicy="no-referrer">` : ""}
+        <div class="admin-who"><b>${esc(cleanText(u.name, 200) || "—")}${isOwnerEmail(u.email) ? " 👑" : ""}</b><span>${esc(cleanText(u.email, 200))}</span></div>
+        <span class="status-chip ${status}">${status}</span>
         <span class="admin-actions">
-          ${u.status !== "approved" ? `<button type="button" class="primary small-btn" data-admin="approved" data-uid="${esc(u.uid)}">Approve</button>` : ""}
-          ${u.status === "pending" ? `<button type="button" class="danger small-btn" data-admin="rejected" data-uid="${esc(u.uid)}">Reject</button>` : ""}
-          ${u.status === "approved" && u.role !== "owner" ? `<button type="button" class="ghost small-btn" data-admin="rejected" data-uid="${esc(u.uid)}">Revoke</button>` : ""}
+          ${uid && status !== "approved" ? `<button type="button" class="primary small-btn" data-admin="approved" data-uid="${esc(uid)}">Approve</button>` : ""}
+          ${uid && status === "pending" ? `<button type="button" class="danger small-btn" data-admin="rejected" data-uid="${esc(uid)}">Reject</button>` : ""}
+          ${uid && status === "approved" && !isOwnerEmail(u.email) ? `<button type="button" class="ghost small-btn" data-admin="rejected" data-uid="${esc(uid)}">Revoke</button>` : ""}
         </span>
-      </div>`).join("") : `<div class="empty">No users yet.</div>`;
+      </div>`; }).join("") : `<div class="empty">No users yet.</div>`;
     $("#admin-users").querySelectorAll("[data-admin]").forEach((b) =>
       b.addEventListener("click", async () => {
+        if (!["approved", "rejected"].includes(b.dataset.admin) ||
+            !/^[A-Za-z0-9_-]{1,128}$/.test(b.dataset.uid || "")) return;
         b.disabled = true;
         try {
           await fb.updateDoc(fb.doc(fb.db, "users", b.dataset.uid),
@@ -3332,7 +3441,7 @@ async function uploadCloudState() {
     const payload = syncPayloadFromStorage((k) => localStorage.getItem(k));
     await fb.setDoc(fb.doc(fb.db, "users", authUser.uid, "private", "state"),
       { ...payload, updatedAt: payload.updatedAt || Date.now() });
-  } catch (e) { console.warn("cloud sync failed", e.code || e.message); }
+  } catch { /* sync best-effort; never log account data */ }
 }
 async function cloudLoadOrUpload() {
   if (!fb || !authUser) return;
@@ -3342,13 +3451,14 @@ async function cloudLoadOrUpload() {
     if (snap.exists() && (snap.data().updatedAt || 0) > localAt && snap.data().data) {
       applyingCloud = true;
       for (const name of SYNC_KEYS) {
-        const v = snap.data().data[name];
-        if (typeof v === "string") { try { localStorage.setItem(LS[name], v); } catch {} }
+        const v = sanitizeSyncValue(name, snap.data().data[name]);
+        if (v != null) { try { localStorage.setItem(LS[name], v); } catch {} }
       }
       try { localStorage.setItem(LS.syncUpdatedAt, String(snap.data().updatedAt)); } catch {}
       applyingCloud = false;
       accountBalance = loadAccountBalance();
       selectedStyle = STYLE_IDS.includes(localStorage.getItem(LS.style)) ? localStorage.getItem(LS.style) : selectedStyle;
+      feedSource = loadFeedSource();
       renderAccountBalance(); renderStyleBar(); renderFeedSources(); renderFavorites(); renderPositions();
       const stored = loadSectionState();
       document.querySelectorAll("[data-collapse]").forEach((el) =>
@@ -3359,7 +3469,7 @@ async function cloudLoadOrUpload() {
     if (!snap.exists() || localAt > (snap.data()?.updatedAt || 0)) uploadCloudState();
   } catch (e) {
     cloudReady = true;   // sync is best-effort; never block the terminal
-    console.warn("cloud load failed", e.code || e.message);
+    /* sync best-effort; never log account data */
   }
 }
 
