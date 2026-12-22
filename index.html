@@ -9,7 +9,7 @@
 <title>IQ Terminal</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="apple-touch-icon" href="favicon.svg">
-<link rel="stylesheet" href="styles.css?v=1797925847">
+<link rel="stylesheet" href="styles.css?v=1797926558433">
 </head>
 <body>
 
@@ -62,19 +62,21 @@
       <button id="mode-auto" aria-pressed="false">AUTO</button>
     </div>
     <span id="auto-badge" class="auto-badge hidden">● AUTO ON</span>
+    <span id="session-clock" class="session-clock" title="Sessions"></span>
     <button id="lock-now" class="ghost lock-btn" title="Lock now">Lock</button>
   </header>
 
   <!-- SIGNAL BANNER AT THE TOP -->
   <section id="signal-banner" class="banner neutral" aria-live="polite">
     <div class="banner-verdict">
-      <p class="eyebrow">Mekus signal · 15m / 1h / 4h must agree</p>
+      <p class="eyebrow">Entry Signal · 15m / 1h / 4h must agree</p>
       <div id="verdict" class="verdict">LOADING…</div>
       <div id="signal-pair" class="signal-sub"></div>
     </div>
     <div class="banner-detail">
       <div id="signal-reasons" class="reasons"></div>
       <div id="signal-levels" class="levels"></div>
+      <div class="strength"><span>Strength</span><div class="strength-bar"><i id="strength-fill"></i></div><b id="strength-val">—</b></div>
       <p id="banner-message" class="message" role="status"></p>
     </div>
     <div class="banner-send">
@@ -92,7 +94,7 @@
       <span id="ph-ohlc" class="ohlc">—</span>
       <span id="ph-change"></span>
       <span class="legend"><span class="ema21">— EMA21</span><span class="ema89">— EMA89</span></span>
-      <span id="feed-label" class="feed"></span>
+      <span id="feed-label" class="feed"></span><span id="candle-timer" class="timer" title="Candle close countdown"></span><span id="updated-ago" class="updated"></span><button id="chart-center" class="ghost small-btn" title="Center on latest">⌖ Latest</button>
     </div>
     <nav class="tfs" id="tfs" aria-label="Timeframe">
       <button data-tf="1m">1m</button><button data-tf="5m">5m</button>
@@ -105,6 +107,28 @@
       <div id="chart-msg" class="chart-msg hidden"></div>
     </div>
   </section>
+
+  <section class="stats-grid">
+    <article class="panel stats-panel">
+      <div class="panel-head"><h2>Results</h2><span class="muted small">est. per $10k — verify in IQ</span></div>
+      <div id="stats"></div>
+      <div id="form-strip" class="form-strip"></div>
+    </article>
+    <article class="panel pnl-panel">
+      <div class="panel-head"><h2>PnL graph</h2>
+        <span class="graph-toggle"><button id="graph-equity" class="active">Equity</button><button id="graph-daily">Daily</button></span>
+      </div>
+      <div class="pnl-wrap"><canvas id="pnl-chart"></canvas><div id="pnl-tip" class="pnl-tip hidden"></div><div id="pnl-empty" class="chart-msg hidden">No closed signals yet.</div></div>
+    </article>
+    <article class="panel cal-panel">
+      <div class="panel-head"><h2>Calendar</h2>
+        <span class="cal-nav"><button id="cal-prev" class="ghost small-btn">‹</button><b id="cal-title"></b><button id="cal-next" class="ghost small-btn">›</button></span>
+      </div>
+      <div id="calendar" class="calendar"></div>
+      <div id="cal-day" class="cal-day"></div>
+    </article>
+  </section>
+  <div id="hit-notices"></div>
 
   <section class="panel positions-panel">
     <div class="panel-head">
@@ -168,7 +192,7 @@
         <li>Signal needs 15m + 1h + 4h EMA21/89 agreement and normal volatility, else NO TRADE.</li>
         <li>Levels: SL 1R, TP1 2R, TP2 4R, where R = 1h ATR(14).</li>
         <li>MANUAL: confirm before every send. AUTO (only while open + unlocked): sends BUY/SELL for selected + favorite pairs, max 3 open, one per pair, no duplicates. Locks back to MANUAL.</li>
-        <li>Chart refreshes every 30s while unlocked; locks after 5 idle minutes.</li>
+        <li>Price updates every 5s, chart/signal every 30s while unlocked; locks after 5 idle minutes. SL/TP hit: AUTO auto-sends Close; MANUAL asks you to tap Close.</li>
       </ul>
       <details class="settings">
         <summary>Change PIN</summary>
@@ -184,6 +208,7 @@
     </article>
   </section>
 </main>
+<div id="toasts" class="toasts" aria-live="polite"></div>
 
 <dialog id="auto-dialog" aria-labelledby="auto-title">
   <h2 id="auto-title">Turn on AUTO?</h2>
@@ -209,6 +234,6 @@
   </div>
 </dialog>
 
-<script src="app.js?v=1797925847" defer></script>
+<script src="app.js?v=1797926558433" defer></script>
 </body>
 </html>

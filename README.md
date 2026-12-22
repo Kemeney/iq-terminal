@@ -1,6 +1,6 @@
 # IQ Terminal
 
-Dark charting terminal with a Mekus BUY/SELL/NO TRADE signal banner at the top
+Dark charting terminal with a Entry Signal BUY/SELL/NO TRADE signal banner at the top
 and a manual Pair -> Short/Long/Close -> Leverage sender.
 
 - PIN gate first: chart, signal and webhook stay hidden until unlocked;
@@ -29,3 +29,12 @@ and a manual Pair -> Short/Long/Close -> Leverage sender.
   $10,000 base: direction x price move % x leverage; fees/fills differ,
   verify in IQ), Close / Close all, and a sent-signals journal. All local.
 - HTTP 200 = accepted, not filled. Verify in IQ.
+
+## v3
+- Entry Signal (renamed), signal strength meter, session clock (Manila/London/New York).
+- Results: Wins/Losses/Win rate/Net profit/Streak + Form strip (W/L chips; gold dot = manual close).
+  SL/TP hits detected on price refresh; AUTO auto-sends Close, MANUAL shows one-tap Send Close.
+- Calendar: green win days / red loss days with net est $ and W-L, tap a day for its signals.
+- PnL graph: cumulative equity curve (W/L dots, tooltip) + Daily bars toggle. Est. per $10k — verify in IQ.
+- Chart: drag to pan, wheel/pinch zoom, double-click or Latest to center; candle countdown timer;
+  live price poll every 5s, full refresh 30s.
