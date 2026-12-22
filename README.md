@@ -1,4 +1,4 @@
-# Signal Chart
+# IQ Terminal
 
 Responsive manual signal sender: Pair -> Short/Long/Close -> Leverage.
 Payload: {pair, side, leverage, target_leverage}. No source field.
