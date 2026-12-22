@@ -968,3 +968,19 @@ dialog{max-height:calc(100dvh - 2rem);overflow:auto}
   .banner .levels div{font-size:clamp(.78rem,3.6vw,.92rem);padding:.45rem .5rem}
   .banner .levels b{font-size:.58rem}
 }
+
+/* ---------- v13: mobile AUTO tap fix ----------
+   Icon/label inside mode buttons must never intercept the tap; targets
+   >=44px on touch; blocked-tap highlight; dialog fallback overlay. */
+.mode-toggle button{touch-action:manipulation;-webkit-tap-highlight-color:transparent;cursor:pointer}
+.mode-toggle button svg,.mode-toggle button .mode-label{pointer-events:none}
+@media(pointer:coarse),(max-width:680px){
+  .mode-toggle button{min-width:44px;min-height:44px}
+  .dialog-actions button{min-height:48px}
+}
+.flash-highlight{outline:2px solid var(--gold)!important;outline-offset:3px;border-radius:10px;animation:flashpulse 1.3s ease-in-out 2}
+@keyframes flashpulse{0%,100%{box-shadow:0 0 0 0 rgba(216,180,90,0)}50%{box-shadow:0 0 0 6px rgba(216,180,90,.35)}}
+dialog.dialog-fallback{display:block;position:fixed;inset:0;margin:auto;height:fit-content;z-index:80}
+dialog.dialog-fallback::before{content:"";position:fixed;inset:0;background:rgba(4,6,10,.78);z-index:-1}
+.toast.error{border-left-color:#f6465d}
+.toast.success{border-left-color:#16c784}

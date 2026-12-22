@@ -1971,18 +1971,56 @@ function renderMode() {
   $("#mode-auto").setAttribute("aria-pressed", String(mode === "AUTO"));
   $("#auto-badge").classList.toggle("hidden", mode !== "AUTO");
 }
-$("#mode-manual").addEventListener("click", () => { mode = "MANUAL"; renderMode(); });
-$("#mode-auto").addEventListener("click", () => {
-  if (mode === "AUTO") return;
-  if (!webhook()) { msg("#banner-message", "Save your webhook URL first, then turn on AUTO.", "error"); return; }
-  if (!leverageAllowed(selectedLeverage)) { msg("#banner-message", `${selectedLeverage.toFixed(2)}x is above the IQ 0.25x cap — AUTO blocked. Pick 0.20x or lower.`, "error"); return; }
-  $("#auto-dialog").showModal();
+/* Visible feedback for every mode tap: the banner message sits far below
+   the header on mobile, so a blocked AUTO tap looked like a dead button.
+   Toast (fixed, always on screen) + scroll/highlight the blocking section. */
+function flashSection(sel) {
+  const el = $(sel); if (!el) return;
+  const panel = el.closest("[data-collapse]");
+  if (panel && panel.classList.contains("collapsed")) setSectionOpen(panel, true, { persist: true });
+  el.scrollIntoView({ behavior: "smooth", block: "center" });
+  el.classList.remove("flash-highlight"); void el.offsetWidth;
+  el.classList.add("flash-highlight");
+  setTimeout(() => el.classList.remove("flash-highlight"), 2600);
+}
+function openAutoDialog() {
+  const d = $("#auto-dialog");
+  try {
+    if (d.open) return;
+    if (typeof d.showModal === "function") { d.showModal(); return; }
+    throw new Error("no showModal");
+  } catch {
+    /* Older mobile browsers without <dialog>: in-page fallback overlay. */
+    d.classList.add("dialog-fallback"); d.setAttribute("open", "");
+  }
+}
+function closeAutoDialog() {
+  const d = $("#auto-dialog");
+  d.classList.remove("dialog-fallback"); d.removeAttribute("open");
+  try { if (d.open) d.close(); } catch {}
+}
+$("#mode-manual").addEventListener("click", () => {
+  const was = mode; mode = "MANUAL"; renderMode();
+  toast(was === "AUTO" ? "AUTO off — MANUAL. Confirm before every send." : "MANUAL on — confirm before every send.");
 });
-$("#auto-cancel").addEventListener("click", () => $("#auto-dialog").close());
+$("#mode-auto").addEventListener("click", () => {
+  if (mode === "AUTO") { toast("AUTO already on — scanning selected + favorite pairs."); return; }
+  if (!validWebhook(webhook())) {
+    const t = "Save your webhook URL first, then turn on AUTO.";
+    msg("#banner-message", t, "error"); toast(t, "error"); flashSection("#webhook-url"); return;
+  }
+  if (!leverageAllowed(selectedLeverage)) {
+    const t = `${selectedLeverage.toFixed(2)}x is above the IQ 0.25x cap — AUTO blocked. Pick 0.20x or lower.`;
+    msg("#banner-message", t, "error"); toast(t, "error"); flashSection("#banner-lev-presets"); return;
+  }
+  openAutoDialog();
+});
+$("#auto-cancel").addEventListener("click", () => { closeAutoDialog(); toast("AUTO not turned on — still MANUAL."); });
 $("#auto-confirm").addEventListener("click", () => {
-  $("#auto-dialog").close();
+  closeAutoDialog();
   mode = "AUTO"; renderMode();
   msg("#banner-message", "AUTO on — scanning selected + favorite pairs.", "success");
+  toast("● AUTO ON — scanning selected + favorite pairs.", "success");
   loadAll();
 });
 /* Pure AUTO gate: BUY/SELL side, no open position on that pair, under max 3 open.
