@@ -9,7 +9,7 @@
 <title>IQ Terminal</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="apple-touch-icon" href="favicon.svg">
-<link rel="stylesheet" href="styles.css?v=1797927052652">
+<link rel="stylesheet" href="styles.css?v=1797927504574">
 </head>
 <body>
 
@@ -74,6 +74,14 @@
     <button id="lock-now" class="ghost lock-btn" title="Lock now">Lock</button>
   </header>
 
+  <section class="session-bar" aria-label="Sessions and clocks">
+    <span id="session-now" class="session-now">—</span>
+    <span id="clock-manila" class="clock-chip"></span>
+    <span id="clock-dubai" class="clock-chip"></span>
+    <span id="clock-local" class="clock-chip"></span>
+    <span id="session-dots" class="session-dots"></span>
+  </section>
+
   <!-- SIGNAL BANNER AT THE TOP -->
   <section id="signal-banner" class="banner neutral" aria-live="polite">
     <div class="banner-verdict">
@@ -102,7 +110,7 @@
       <span id="ph-ohlc" class="ohlc">—</span>
       <span id="ph-change"></span>
       <span class="legend"><span class="ema21">— EMA21</span><span class="ema89">— EMA89</span></span>
-      <span id="feed-label" class="feed"></span><span id="candle-timer" class="timer" title="Candle close countdown"></span><span id="updated-ago" class="updated"></span><button id="chart-center" class="ghost small-btn" title="Center on latest">⌖ Latest</button>
+      <span id="feed-label" class="feed"></span><span id="candle-timer" class="timer" title="Candle close countdown"></span><span id="updated-ago" class="updated"></span><button id="levels-toggle" class="ghost small-btn active-toggle" title="Show/hide Entry, SL, TP lines" aria-pressed="true">Levels</button><button id="chart-center" class="ghost small-btn" title="Center on latest">⌖ Latest</button>
     </div>
     <nav class="tfs" id="tfs" aria-label="Timeframe">
       <button data-tf="1m">1m</button><button data-tf="5m">5m</button>
@@ -123,9 +131,10 @@
       <div id="form-strip" class="form-strip"></div>
     </article>
     <article class="panel pnl-panel">
-      <div class="panel-head"><h2>PnL graph</h2>
-        <span class="graph-toggle"><button id="graph-equity" class="active">Equity</button><button id="graph-daily">Daily</button></span>
+      <div class="panel-head"><h2>Growth</h2>
+        <span class="graph-toggle growth-tabs"><button data-graph="growth" class="active">Growth</button><button data-graph="balance">Balance</button><button data-graph="profit">Profit</button><button data-graph="drawdown">Drawdown</button><button data-graph="daily">Daily</button></span>
       </div>
+      <div id="growth-head" class="growth-head">—</div>
       <div class="pnl-wrap"><canvas id="pnl-chart"></canvas><div id="pnl-tip" class="pnl-tip hidden"></div><div id="pnl-empty" class="chart-msg hidden">No closed signals yet.</div></div>
     </article>
     <article class="panel cal-panel">
@@ -134,6 +143,16 @@
       </div>
       <div id="calendar" class="calendar"></div>
       <div id="cal-day" class="cal-day"></div>
+    </article>
+  </section>
+  <section class="markets-grid">
+    <article class="panel">
+      <div class="panel-head"><h2>★ Most favorite</h2><span class="muted small">live price · Entry Signal</span></div>
+      <div id="fav-rank" class="rank-list"></div>
+    </article>
+    <article class="panel">
+      <div class="panel-head"><h2>Most tradeable now</h2><span class="muted small">based on Entry Signal strength</span></div>
+      <div id="tradeable-rank" class="rank-list"><div class="empty">Scanning markets…</div></div>
     </article>
   </section>
   <div id="hit-notices"></div>
@@ -153,6 +172,33 @@
       <button id="clear-journal" class="ghost small-btn">Clear</button>
     </div>
     <div id="journal"></div>
+  </section>
+
+  <section class="analytics" aria-label="Analytics">
+    <div class="analytics-head"><h2>Analytics</h2><span class="muted small">from your sent signals only · est. per $10k — verify in IQ</span></div>
+    <div class="analytics-grid">
+      <article class="panel"><div class="panel-head"><h2>Account Stats</h2></div><div id="account-stats"></div></article>
+      <article class="panel wide-panel">
+        <div class="panel-head"><h2>Monthly Returns</h2>
+          <span class="graph-toggle"><button id="monthly-pct" class="active">%</button><button id="monthly-usd">$</button></span></div>
+        <div class="table-scroll" id="monthly-returns"></div>
+        <p class="legend-line"><span class="dot-legend pos-bg"></span>Positive <span class="dot-legend neg-bg"></span>Negative <span class="dot-legend grey-bg"></span>No activity</p>
+      </article>
+      <article class="panel wide-panel">
+        <div class="panel-head"><h2>Advanced Statistics</h2>
+          <span class="graph-toggle adv-tabs"><button data-adv="table" class="active">Table</button><button data-adv="weekday">Weekday</button><button data-adv="hourly">Hourly</button><button data-adv="duration">Duration</button></span></div>
+        <div id="advanced-stats"></div>
+      </article>
+      <article class="panel wide-panel">
+        <div class="panel-head"><h2>Breakdown by Symbol</h2>
+          <span class="graph-toggle"><button id="breakdown-table-btn" class="active">Table</button><button id="breakdown-chart-btn">Chart</button></span></div>
+        <div class="table-scroll" id="breakdown"></div>
+      </article>
+      <article class="panel wide-panel insights-panel">
+        <div class="panel-head"><h2>💡 Smart Insights</h2><span class="muted small">automatic analysis of your trading patterns</span></div>
+        <div id="smart-insights"></div>
+      </article>
+    </div>
   </section>
 
   <section class="panel-grid">
@@ -242,6 +288,6 @@
   </div>
 </dialog>
 
-<script src="app.js?v=1797927052652" defer></script>
+<script src="app.js?v=1797927504574" defer></script>
 </body>
 </html>

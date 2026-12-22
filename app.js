@@ -55,7 +55,7 @@ let favQuotes = {};                // pair -> {price, changePct}
 let autoTick = 0;
 let priceTimer = null, clockTimer = null, lastPriceAt = 0, checkingOutcomes = false;
 let viewCount = 90, viewOffset = 0;   // chart pan/zoom: candles visible + candles back from latest
-let graphMode = "equity", graphPoints = [];
+let graphMode = "growth", graphPoints = [];
 const _now = new Date(); let calCursor = { y: _now.getFullYear(), m: _now.getMonth() }, calSelected = null;
 
 function msg(sel, text, kind = "") { const e = $(sel); if (e) { e.textContent = text; e.className = `message ${kind}`.trim(); } }
@@ -390,6 +390,13 @@ function drawChart() {
   let hi = -Infinity, lo = Infinity, vmax = 0;
   for (const c of data) { hi = Math.max(hi, c.h); lo = Math.min(lo, c.l); vmax = Math.max(vmax, c.v); }
   const pad = (hi - lo) * 0.06 || hi * 0.001; hi += pad; lo -= pad;
+  const lvlLines = showLevels ? levelLinesFor(selectedPair()) : [];
+  /* include levels in scale only if reasonably near, so candles are not crushed */
+  const range0 = hi - lo;
+  for (const L of lvlLines) {
+    if (L.price > hi && L.price < hi + range0 * 0.55) hi = L.price + range0 * 0.04;
+    if (L.price < lo && L.price > lo - range0 * 0.55) lo = L.price - range0 * 0.04;
+  }
   const slots = data.length + 6;   // right padding so latest candle is not squeezed at the corner
   const x = (i) => (i + 0.5) * (plotW / slots);
   const y = (p) => ((hi - p) / (hi - lo)) * plotH;
@@ -427,6 +434,20 @@ function drawChart() {
       if (!started) { ctx.moveTo(x(i), y(v)); started = true; } else ctx.lineTo(x(i), y(v));
     });
     ctx.stroke(); ctx.lineWidth = 1;
+  }
+  /* Entry / SL / TP level lines */
+  for (const L of lvlLines) {
+    const yy = Math.max(10, Math.min(plotH - 10, y(L.price)));
+    const off = L.price > hi ? " ↑" : L.price < lo ? " ↓" : "";
+    ctx.strokeStyle = L.color; ctx.lineWidth = L.label.startsWith("Entry") ? 1.6 : 1.2;
+    ctx.setLineDash(L.dash || []);
+    ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth = 1;
+    const txt = `${L.label} ${fmt(L.price)}${off}`;
+    ctx.font = "bold 10.5px system-ui";
+    const tw = ctx.measureText(txt).width + 12;
+    ctx.fillStyle = L.color; ctx.fillRect(Math.max(0, plotW - tw - 4), yy - 9, tw, 18);
+    ctx.fillStyle = "#000"; ctx.fillText(txt, Math.max(4, plotW - tw + 2), yy);
+    ctx.font = "11px system-ui";
   }
   /* last price dashed + label */
   const last = data[data.length - 1], ly = y(last.c);
@@ -550,9 +571,9 @@ async function loadAll() {
     priceMap[pair] = chartCandles[chartCandles.length - 1].c;
     drawChart();
     const sig = computeSignal(pair, byTF);
-    renderSignal(sig, label);
+    renderSignal(sig, label); drawChart();
     renderFavorites(); renderPositions(); checkOutcomes();
-    refreshQuotes();
+    refreshQuotes(); rankMarkets();
     if (mode === "AUTO") {
       await maybeAutoSend(sig);
       if (++autoTick % 2 === 0) autoScanFavorites();  // favorites scan ~every 60s
@@ -781,7 +802,7 @@ function renderPositions() {
       <span class="${e.status >= 200 && e.status < 300 ? "pos" : "neg"}">${e.status || "error"}</span>
     </div>`).join("")
     : `<div class="empty">Nothing sent yet.</div>`;
-  renderStats(); renderCalendar(); drawPnlGraph(); renderHitNotices();
+  renderStats(); renderCalendar(); drawPnlGraph(); renderHitNotices(); renderAnalytics(); renderRankings();
 }
 $("#positions").addEventListener("click", (e) => {
   const btn = e.target.closest("[data-close]"); if (!btn) return;
@@ -990,7 +1011,7 @@ function makeOutcome(pos, exit, result, hit, manual) {
     journalId: pos.id || null, t: Date.now(), pair: pos.pair, side: pos.side,
     leverage: pos.leverage, entry: pos.entry, exit, result, hit,
     pnlPct: p.pct, pnlUsd: p.usd, mode: pos.mode || "MANUAL", manual: Boolean(manual),
-    closeSent: Boolean(manual) };
+    closeSent: Boolean(manual), openT: pos.t || null };
 }
 function recordManualOutcome(pos, exit) {
   if (!pos || !exit || !pos.entry) return;
@@ -1134,14 +1155,24 @@ function dailySeries(outs) {
   const agg = aggregateByDay(outs);
   return Object.keys(agg).sort().map((k) => ({ day: k, net: agg[k].net, w: agg[k].w, l: agg[k].l }));
 }
-$("#graph-equity").addEventListener("click", () => { graphMode = "equity"; drawPnlGraph(); });
-$("#graph-daily").addEventListener("click", () => { graphMode = "daily"; drawPnlGraph(); });
+document.querySelectorAll("[data-graph]").forEach((b) => b.addEventListener("click", () => { graphMode = b.dataset.graph; drawPnlGraph(); }));
 function drawPnlGraph() {
-  $("#graph-equity").classList.toggle("active", graphMode === "equity");
-  $("#graph-daily").classList.toggle("active", graphMode === "daily");
+  document.querySelectorAll("[data-graph]").forEach((b) => b.classList.toggle("active", b.dataset.graph === graphMode));
   const canvas = $("#pnl-chart"), wrap = canvas.parentElement;
   const outs = outcomes();
   $("#pnl-empty").classList.toggle("hidden", outs.length > 0);
+  const _net = outs.reduce((a, o) => a + (o.pnlUsd || 0), 0);
+  const _peak = Math.max(0, ...cumulativeSeries(outs).map((p) => p.cum));
+  const _dd = _peak - _net;
+  const head = $("#growth-head");
+  if (head) {
+    const hv = graphMode === "growth" ? `${_net >= 0 ? "+" : "−"}${Math.abs(_net / 100).toFixed(2)}%`
+      : graphMode === "balance" ? `$${(10000 + _net).toFixed(2)}`
+      : graphMode === "drawdown" ? `−${(_dd / 100).toFixed(2)}%`
+      : `${_net >= 0 ? "+" : "−"}$${Math.abs(_net).toFixed(2)}`;
+    head.textContent = outs.length ? hv : "—";
+    head.className = "growth-head " + (graphMode === "drawdown" ? (_dd > 0 ? "neg" : "pos") : _net >= 0 ? "pos" : "neg");
+  }
   const dpr = window.devicePixelRatio || 1;
   const W = wrap.clientWidth, H = wrap.clientHeight;
   if (!W || !H) return;
@@ -1172,8 +1203,18 @@ function drawPnlGraph() {
     ctx.fillText(`−$${max.toFixed(0)}`, plotW + 5, padT + plotH - 6);
     return;
   }
-  const pts = cumulativeSeries(outs);
-  const vals = [0, ...pts.map((p) => p.cum)];
+  const rawPts = cumulativeSeries(outs);
+  let peak = 0;
+  const pts = rawPts.map((pt) => {
+    peak = Math.max(peak, pt.cum);
+    const v = graphMode === "growth" ? pt.cum / 100
+      : graphMode === "balance" ? 10000 + pt.cum
+      : graphMode === "drawdown" ? -(peak - pt.cum) / 100
+      : pt.cum; // profit
+    return { ...pt, v };
+  });
+  const baseVal = graphMode === "balance" ? 10000 : 0;
+  const vals = [baseVal, ...pts.map((p) => p.v)];
   let hi = Math.max(...vals), lo = Math.min(...vals);
   if (hi === lo) { hi += 1; lo -= 1; }
   const pad = (hi - lo) * 0.12; hi += pad; lo -= pad;
@@ -1181,23 +1222,31 @@ function drawPnlGraph() {
   const y = (v) => padT + ((hi - v) / (hi - lo)) * plotH;
   /* zero line */
   ctx.strokeStyle = "rgba(139,150,169,.4)"; ctx.setLineDash([4, 4]);
-  ctx.beginPath(); ctx.moveTo(0, y(0)); ctx.lineTo(plotW, y(0)); ctx.stroke(); ctx.setLineDash([]);
-  ctx.fillStyle = "#8b96a9"; ctx.fillText("$0", plotW + 5, y(0));
-  ctx.fillText(`$${hi.toFixed(0)}`, plotW + 5, padT + 6);
-  ctx.fillText(`$${lo.toFixed(0)}`, plotW + 5, padT + plotH - 6);
+  ctx.beginPath(); ctx.moveTo(0, y(baseVal)); ctx.lineTo(plotW, y(baseVal)); ctx.stroke(); ctx.setLineDash([]);
+  const axisFmt = (v) => graphMode === "growth" || graphMode === "drawdown" ? `${v >= 0 ? "+" : ""}${v.toFixed(1)}%` : `$${v.toFixed(0)}`;
+  ctx.fillStyle = "#8b96a9"; ctx.fillText(axisFmt(baseVal), plotW + 5, y(baseVal));
+  ctx.fillText(axisFmt(hi), plotW + 5, padT + 6);
+  ctx.fillText(axisFmt(lo), plotW + 5, padT + plotH - 6);
   /* area + line, colored by final sign segments simply: green above, red below via two passes */
   const last = pts[pts.length - 1].cum;
-  ctx.beginPath();
-  pts.forEach((p, i) => i === 0 ? ctx.moveTo(x(i), y(p.cum)) : ctx.lineTo(x(i), y(p.cum)));
-  ctx.lineTo(x(pts.length - 1), y(0)); ctx.lineTo(x(0), y(0)); ctx.closePath();
-  ctx.fillStyle = last >= 0 ? "rgba(22,199,132,.14)" : "rgba(246,70,93,.14)"; ctx.fill();
-  ctx.beginPath();
-  pts.forEach((p, i) => i === 0 ? ctx.moveTo(x(i), y(p.cum)) : ctx.lineTo(x(i), y(p.cum)));
-  ctx.strokeStyle = last >= 0 ? "#16c784" : "#f6465d"; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1;
+  /* smooth area curve like reference */
+  const smoothPath = () => {
+    ctx.beginPath();
+    pts.forEach((p, i) => {
+      if (i === 0) ctx.moveTo(x(i), y(p.v));
+      else { const mx = (x(i - 1) + x(i)) / 2; ctx.quadraticCurveTo(x(i - 1), y(pts[i - 1].v), mx, (y(pts[i - 1].v) + y(p.v)) / 2); }
+    });
+    ctx.lineTo(x(pts.length - 1), y(pts[pts.length - 1].v));
+  };
+  smoothPath();
+  ctx.lineTo(x(pts.length - 1), y(baseVal)); ctx.lineTo(x(0), y(baseVal)); ctx.closePath();
+  ctx.fillStyle = last >= 0 ? "rgba(22,199,132,.20)" : "rgba(246,70,93,.20)"; ctx.fill();
+  smoothPath();
+  ctx.strokeStyle = last >= 0 ? "#16c784" : "#f6465d"; ctx.lineWidth = 2.4; ctx.stroke(); ctx.lineWidth = 1;
   pts.forEach((p, i) => {
     ctx.fillStyle = p.result === "W" ? "#16c784" : "#f6465d";
-    ctx.beginPath(); ctx.arc(x(i), y(p.cum), 3.5, 0, Math.PI * 2); ctx.fill();
-    graphPoints.push({ x: x(i), y: y(p.cum),
+    ctx.beginPath(); ctx.arc(x(i), y(p.v), 3.5, 0, Math.PI * 2); ctx.fill();
+    graphPoints.push({ x: x(i), y: y(p.v),
       label: `${new Date(p.t).toLocaleDateString("en-GB", { day: "2-digit", month: "short" })} ${p.pair} ${p.result} ${p.trade >= 0 ? "+" : "−"}$${Math.abs(p.trade).toFixed(2)} · cum ${p.cum >= 0 ? "+" : "−"}$${Math.abs(p.cum).toFixed(2)}` });
   });
 }
@@ -1261,12 +1310,380 @@ function tickClock() {
   const h = Math.floor(totalSec / 3600), m = Math.floor((totalSec % 3600) / 60), sec = totalSec % 60;
   $("#candle-timer").textContent = `⏱ ${h ? h + ":" + String(m).padStart(2, "0") : m}:${String(sec).padStart(2, "0")}`;
   $("#updated-ago").textContent = lastPriceAt ? `updated ${Math.max(0, Math.round((Date.now() - lastPriceAt) / 1000))}s ago` : "";
-  const manila = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Manila", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date());
-  const lon = sessionOpen("Europe/London", 8 * 60, 16 * 60 + 30);
-  const ny = sessionOpen("America/New_York", 9 * 60 + 30, 16 * 60);
-  $("#session-clock").innerHTML =
-    `Manila ${manila}<span class="dot ${lon ? "on" : ""}"></span>London<span class="dot ${ny ? "on" : ""}"></span>New York`;
+  renderSessionBar();
 }
+
+
+/* ---------- v4: sessions/clocks, chart levels, market ranking, analytics ---------- */
+let showLevels = true;
+let monthlyUnit = "pct", advView = "table", breakdownView = "table";
+let rankCache = {}, rankAt = 0, rankingBusy = false, analyticsSig = "";
+const BASE_USD = 10000;
+const money = (v) => `${v >= 0 ? "+" : "−"}$${Math.abs(v).toFixed(2)}`;
+const pctFmt = (v, d = 2) => v == null || !isFinite(v) ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(d)}%`;
+
+function clockIn(tz) {
+  return new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(new Date());
+}
+/* Session windows in each city's local time, Mon-Fri. Returns open + mins to next change. */
+function sessionState(tz, start, end, now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(now);
+  const get = (t) => parts.find((p) => p.type === t).value;
+  const day = get("weekday"), mins = (+get("hour") % 24) * 60 + (+get("minute"));
+  const weekday = !["Sat", "Sun"].includes(day);
+  const open = weekday && mins >= start && mins < end;
+  let toChange = null;
+  if (open) toChange = end - mins;
+  else if (weekday && mins < start) toChange = start - mins;
+  return { open, toChange, mins, day };
+}
+function currentSession(now = new Date()) {
+  const asia = sessionState("Asia/Tokyo", 9 * 60, 18 * 60, now);
+  const lon = sessionState("Europe/London", 8 * 60, 16 * 60 + 30, now);
+  const ny = sessionState("America/New_York", 9 * 60 + 30, 16 * 60, now);
+  let name = "Off-hours";
+  if (lon.open && ny.open) name = "London + New York overlap";
+  else if (ny.open) name = "New York session";
+  else if (lon.open) name = "London session";
+  else if (asia.open) name = "Asia session";
+  return { name, asia, lon, ny };
+}
+function fmtCountdown(mins) {
+  if (mins == null) return "";
+  return mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`;
+}
+function renderSessionBar() {
+  const bar = $("#session-now"); if (!bar) return;
+  const s = currentSession();
+  const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Local";
+  bar.textContent = `● ${s.name} · crypto 24/7`;
+  $("#clock-manila").innerHTML = `Manila <b>${clockIn("Asia/Manila")}</b>`;
+  $("#clock-dubai").innerHTML = `Dubai <b>${clockIn("Asia/Dubai")}</b>`;
+  $("#clock-local").innerHTML = `${localTz.split("/").pop().replace(/_/g, " ")} <b>${clockIn(localTz)}</b>`;
+  const dot = (label, st) => `<span class="dot ${st.open ? "on" : ""}"></span>${label} ${st.open ? "open" : "closed"}${st.toChange != null ? ` · ${st.open ? "closes" : "opens"} ${fmtCountdown(st.toChange)}` : ""}`;
+  $("#session-dots").innerHTML = dot("London", s.lon) + dot("New York", s.ny);
+  const sc = $("#session-clock");
+  if (sc) sc.innerHTML = `Manila ${clockIn("Asia/Manila").slice(0, 5)}<span class="dot ${s.lon.open ? "on" : ""}"></span>London<span class="dot ${s.ny.open ? "on" : ""}"></span>New York`;
+}
+
+/* Chart Entry/SL/TP lines: open sent position first, else current Entry Signal. */
+function levelLinesFor(pair) {
+  const open = openPositions()[pair];
+  const src = open && open.levels && open.entry
+    ? { entry: open.entry, levels: open.levels, label: `Open ${open.side}` }
+    : signal.pair === pair && signal.side && signal.levels
+      ? { entry: signal.entry, levels: signal.levels, label: "Entry" }
+      : null;
+  if (!src) return [];
+  const { sl, tp1, tp2 } = src.levels;
+  return [
+    { label: src.label, price: src.entry, color: "#d8b45a" },
+    { label: "SL", price: sl, color: "#f6465d" },
+    { label: "TP1", price: tp1, color: "#16c784" },
+    ...(tp2 ? [{ label: "TP2", price: tp2, color: "#16c784", dash: [6, 4] }] : []),
+  ].filter((L) => L.price > 0);
+}
+function priceToY(price, hi, lo, plotH) { return ((hi - price) / (hi - lo)) * plotH; }
+$("#levels-toggle").addEventListener("click", () => {
+  showLevels = !showLevels;
+  const b = $("#levels-toggle");
+  b.classList.toggle("active-toggle", showLevels);
+  b.setAttribute("aria-pressed", String(showLevels));
+  drawChart();
+});
+
+/* ---------- Market ranking: favorites + most tradeable ---------- */
+const RANK_MAJORS = ["XAUUSD", "BTCUSD", "ETHUSD", "SOLUSD", "NVDAUSD", "TSLAUSD", "SP500USD", "XYZ100USD"];
+async function rankMarkets(force = false) {
+  if (!unlocked || rankingBusy) return;
+  if (!force && Date.now() - rankAt < 60000) { renderRankings(); return; }
+  rankingBusy = true; rankAt = Date.now();
+  try {
+    const candidates = [...new Set([...favorites(), ...RANK_MAJORS])].filter((p) => FEEDS[p] && !BLOCKED.has(p)).slice(0, 12);
+    await Promise.all(candidates.map(async (pair) => {
+      try {
+        const byTF = {};
+        for (const tf of ["15m", "1h", "4h"]) byTF[tf] = (await fetchCandles(pair, tf)).candles;
+        const sig = computeSignal(pair, byTF);
+        const h1 = byTF["1h"], last = h1[h1.length - 1], prev = h1[Math.max(0, h1.length - 25)];
+        priceMap[pair] = last.c;
+        rankCache[pair] = { pair, verdict: sig.verdict, side: sig.side, strength: sig.strength || 0,
+          price: last.c, changePct: prev.c ? ((last.c - prev.c) / prev.c) * 100 : 0, t: Date.now() };
+      } catch { /* keep previous */ }
+    }));
+  } finally { rankingBusy = false; if (unlocked) renderRankings(); }
+}
+function rankScore(r) {
+  if (!r) return -1;
+  return (r.side ? 1000 : 0) + r.strength * 10 + Math.min(50, Math.abs(r.changePct || 0) * 5);
+}
+function rankRow(r, i) {
+  const cls = r.verdict === "BUY" ? "buy" : r.verdict === "SELL" ? "sell" : "";
+  return `<button class="rank-row" data-rank-pair="${r.pair}">
+    <span class="rank-no">${i + 1}</span>
+    <span class="rank-pair">${r.pair}<span class="sub">strength ${r.strength}%</span></span>
+    <span class="rank-price">${fmt(r.price)}<span class="sub ${r.changePct >= 0 ? "pos" : "neg"}">${r.changePct >= 0 ? "+" : ""}${(r.changePct || 0).toFixed(2)}% 24h</span></span>
+    <span class="verdict-chip ${cls}">${r.verdict}</span></button>`;
+}
+function renderRankings() {
+  const favEl = $("#fav-rank"), topEl = $("#tradeable-rank");
+  if (!favEl || !topEl) return;
+  const favs = favorites().map((p) => rankCache[p] || { pair: p, verdict: "—", strength: 0,
+    price: priceMap[p] || (favQuotes[p] && favQuotes[p].price) || null,
+    changePct: favQuotes[p] ? favQuotes[p].changePct : null });
+  favEl.innerHTML = favs.length ? favs.map((r, i) => rankRow({ ...r, price: r.price || 0 }, i)).join("")
+    : `<div class="empty">Tap ☆ on a pair to add favorites.</div>`;
+  const ranked = Object.values(rankCache).sort((a, b) => rankScore(b) - rankScore(a)).slice(0, 5);
+  topEl.innerHTML = ranked.length ? ranked.map(rankRow).join("") : `<div class="empty">Scanning markets…</div>`;
+}
+document.addEventListener("click", (e) => {
+  const row = e.target.closest("[data-rank-pair]");
+  if (row) switchPair(row.dataset.rankPair);
+});
+
+/* ---------- Analytics (local journal outcomes only, est. per $10k) ---------- */
+function sortedOutcomes(outs) { return [...outs].sort((a, b) => a.t - b.t); }
+function analytics(outs, openPnlUsd = 0) {
+  const o = sortedOutcomes(outs);
+  const wins = o.filter((x) => x.result === "W"), losses = o.filter((x) => x.result === "L");
+  const net = o.reduce((a, x) => a + (x.pnlUsd || 0), 0);
+  const grossWin = wins.reduce((a, x) => a + Math.max(0, x.pnlUsd || 0), 0);
+  const grossLoss = Math.abs(losses.reduce((a, x) => a + Math.min(0, x.pnlUsd || 0), 0));
+  let cum = 0, peak = 0, maxDD = 0, highest = BASE_USD;
+  for (const x of o) {
+    cum += x.pnlUsd || 0;
+    peak = Math.max(peak, cum); maxDD = Math.max(maxDD, peak - cum);
+    highest = Math.max(highest, BASE_USD + cum);
+  }
+  const days = new Set(o.map((x) => dayKey(x.t))).size;
+  const months = new Set(o.map((x) => dayKey(x.t).slice(0, 7))).size;
+  const pnls = o.map((x) => x.pnlUsd || 0);
+  const mean = pnls.length ? net / pnls.length : 0;
+  const sd = pnls.length > 1 ? Math.sqrt(pnls.reduce((a, v) => a + (v - mean) ** 2, 0) / (pnls.length - 1)) : 0;
+  const longs = o.filter((x) => x.side === "LONG"), shorts = o.filter((x) => x.side === "SHORT");
+  const best = o.length ? o.reduce((a, x) => (x.pnlUsd > a.pnlUsd ? x : a)) : null;
+  const worst = o.length ? o.reduce((a, x) => (x.pnlUsd < a.pnlUsd ? x : a)) : null;
+  const durations = o.filter((x) => x.openT && x.t > x.openT).map((x) => (x.t - x.openT) / 60000);
+  let maxWinStreak = 0, maxLossStreak = 0, curW = 0, curL = 0;
+  for (const x of o) {
+    if (x.result === "W") { curW++; curL = 0; } else { curL++; curW = 0; }
+    maxWinStreak = Math.max(maxWinStreak, curW); maxLossStreak = Math.max(maxLossStreak, curL);
+  }
+  return {
+    total: o.length, wins: wins.length, losses: losses.length,
+    winRate: o.length ? (wins.length / o.length) * 100 : null,
+    net, netPct: net / 100, gainPct: net / 100,
+    avgDailyPct: days ? net / 100 / days : null,
+    avgMonthlyPct: months ? net / 100 / months : null,
+    drawdownUsd: maxDD, drawdownPct: maxDD / 100,
+    balance: BASE_USD + net, equity: BASE_USD + net + openPnlUsd, highest,
+    avgWin: wins.length ? grossWin / wins.length : null,
+    avgLoss: losses.length ? grossLoss / losses.length : null,
+    profitFactor: grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? Infinity : null),
+    expectancy: o.length ? mean : null, sd,
+    sharpe: sd > 0 ? mean / sd : null,
+    longs: { n: longs.length, w: longs.filter((x) => x.result === "W").length },
+    shorts: { n: shorts.length, w: shorts.filter((x) => x.result === "W").length },
+    best, worst,
+    avgDurationMin: durations.length ? durations.reduce((a, v) => a + v, 0) / durations.length : null,
+    maxWinStreak, maxLossStreak,
+    lastChange: o.length ? o[o.length - 1].t : null,
+  };
+}
+function monthlyReturns(outs) {
+  const map = {};
+  for (const o of outs) {
+    const d = new Date(o.t), y = d.getFullYear(), m = d.getMonth();
+    if (!map[y]) map[y] = Array.from({ length: 12 }, () => ({ usd: 0, n: 0 }));
+    map[y][m].usd += o.pnlUsd || 0; map[y][m].n++;
+  }
+  return map;
+}
+function breakdownBySymbol(outs) {
+  const map = {};
+  for (const o of outs) {
+    if (!map[o.pair]) map[o.pair] = { pair: o.pair, longN: 0, longUsd: 0, shortN: 0, shortUsd: 0, n: 0, usd: 0, w: 0, l: 0 };
+    const r = map[o.pair];
+    if (o.side === "LONG") { r.longN++; r.longUsd += o.pnlUsd || 0; }
+    else { r.shortN++; r.shortUsd += o.pnlUsd || 0; }
+    r.n++; r.usd += o.pnlUsd || 0;
+    if (o.result === "W") r.w++; else r.l++;
+  }
+  return Object.values(map).sort((a, b) => b.usd - a.usd);
+}
+function smartInsights(outs, a) {
+  if (outs.length < 5) {
+    return [{ icon: "💡", text: `Insights unlock after <b>5 closed signals</b> — you have <b>${outs.length}</b>. Send signals and let them reach SL/TP or close them; patterns will appear here.` }];
+  }
+  const out = [];
+  out.push({ icon: "📉", text: a.drawdownPct <= 1
+    ? `Very low drawdown of <b>${a.drawdownPct.toFixed(2)}%</b> indicates disciplined risk control.`
+    : a.drawdownPct <= 4
+      ? `Max drawdown <b>${a.drawdownPct.toFixed(2)}%</b> — controlled, keep position size steady.`
+      : `Drawdown reached <b>${a.drawdownPct.toFixed(2)}%</b> — consider smaller leverage until the curve recovers.` });
+  const lw = a.longs.n ? (a.longs.w / a.longs.n) * 100 : null;
+  const sw = a.shorts.n ? (a.shorts.w / a.shorts.n) * 100 : null;
+  if (lw != null && sw != null) {
+    out.push({ icon: "⚖️", text: Math.abs(lw - sw) <= 10
+      ? `Both long (<b>${lw.toFixed(1)}%</b>) and short (<b>${sw.toFixed(1)}%</b>) positions win at a similar rate — well-balanced approach.`
+      : `${lw > sw ? "Longs" : "Shorts"} are stronger (<b>${Math.max(lw, sw).toFixed(1)}%</b> vs <b>${Math.min(lw, sw).toFixed(1)}%</b>) — lean into what works, be pickier on the other side.` });
+  }
+  out.push({ icon: "🏅", text: a.total >= 100
+    ? `Reached <b>${a.total} closed trades</b> — solid statistical significance.`
+    : a.total >= 30
+      ? `<b>${a.total} closed trades</b> — patterns are starting to mean something; 100+ is stronger evidence.`
+      : `Only <b>${a.total} closed trades</b> so far — treat win rate as early signal, not proof.` });
+  out.push({ icon: "⭐", text: `Win rate of <b>${a.winRate.toFixed(1)}%</b> with ${a.total} trades${a.winRate >= 50 ? " — consistency is key to success." : " — entries need to be more selective."}` });
+  if (a.profitFactor != null && isFinite(a.profitFactor)) {
+    out.push({ icon: a.profitFactor >= 1.2 ? "✅" : "⛔", text: a.profitFactor >= 1.2
+      ? `Profit factor <b>${a.profitFactor.toFixed(2)}</b> — wins are outpacing losses.`
+      : `Profit factor below 1.2 (<b>${a.profitFactor.toFixed(2)}</b>) — losses are eating into profits. Reassess strategy.` });
+  }
+  const bd = breakdownBySymbol(outs);
+  if (bd.length > 1) {
+    out.push({ icon: "🎯", text: `Best pair <b>${bd[0].pair}</b> (${money(bd[0].usd)}/$10k) · weakest <b>${bd[bd.length - 1].pair}</b> (${money(bd[bd.length - 1].usd)}/$10k).` });
+  }
+  const byHour = {};
+  for (const o of outs) { const h = new Date(o.t).getHours(); byHour[h] = (byHour[h] || 0) + (o.pnlUsd || 0); }
+  const hours = Object.entries(byHour).sort((x, y) => y[1] - x[1]);
+  if (hours.length > 2) {
+    out.push({ icon: "🕐", text: `Best closing hour <b>${String(hours[0][0]).padStart(2, "0")}:00</b> (${money(hours[0][1])}/$10k) · weakest <b>${String(hours[hours.length - 1][0]).padStart(2, "0")}:00</b> (${money(hours[hours.length - 1][1])}/$10k) local time.` });
+  }
+  const st = computeStats(outs);
+  if (st.streak >= 3) {
+    out.push({ icon: st.streakType === "W" ? "🔥" : "🧊", text: st.streakType === "W"
+      ? `On a <b>${st.streak}-win streak</b> — stay disciplined, do not size up mid-streak.`
+      : `<b>${st.streak} losses in a row</b> — consider pausing Auto and reviewing before the next signal.` });
+  }
+  if (a.expectancy != null) {
+    out.push({ icon: "🧮", text: `Expectancy <b>${money(a.expectancy)}</b> per trade (est. per $10k)${a.expectancy > 0 ? " — positive edge so far." : " — negative; the setup or exits need work."}` });
+  }
+  return out;
+}
+function openPnlTotal() {
+  let total = 0;
+  for (const [pair, pos] of Object.entries(openPositions())) {
+    const p = pnl(pos, priceMap[pair]);
+    if (p) total += p.usd;
+  }
+  return total;
+}
+function kv(label, value, cls = "") {
+  return `<div class="kv-row"><span>${label}</span><b class="${cls}">${value}</b></div>`;
+}
+function miniBars(rows) {
+  const max = Math.max(1, ...rows.map((r) => Math.abs(r.value)));
+  return `<div class="mini-bars">` + rows.map((r) => `
+    <div class="mini-bar"><span>${r.label}</span>
+      <span class="track"><span class="fill ${r.value < 0 ? "neg-fill" : ""}" style="display:block;width:${Math.max(2, Math.abs(r.value) / max * 100)}%"></span></span>
+      <span class="val ${r.value >= 0 ? "pos" : "neg"}">${money(r.value)}</span></div>`).join("") + `</div>`;
+}
+function renderAnalytics() {
+  const acct = $("#account-stats"); if (!acct) return;
+  const outs = outcomes();
+  const sig = outs.length + ":" + (outs.length ? outs[outs.length - 1].id : "") + ":" + Math.round(openPnlTotal()) + ":" + monthlyUnit + advView + breakdownView;
+  if (sig === analyticsSig) return;
+  analyticsSig = sig;
+  const a = analytics(outs, openPnlTotal());
+  const cls = (v) => v == null ? "" : v >= 0 ? "pos" : "neg";
+  acct.innerHTML =
+    kv("Gain", pctFmt(a.gainPct), cls(a.gainPct)) +
+    kv("Avg daily %", pctFmt(a.avgDailyPct), cls(a.avgDailyPct)) +
+    kv("Avg monthly %", pctFmt(a.avgMonthlyPct), cls(a.avgMonthlyPct)) +
+    kv("Drawdown", `${a.drawdownPct.toFixed(2)}%`, a.drawdownPct > 0 ? "neg" : "pos") +
+    kv("Balance est.", `$${a.balance.toFixed(2)}`) +
+    kv("Equity est.", `$${a.equity.toFixed(2)}`) +
+    kv("Highest $", `$${a.highest.toFixed(2)}`) +
+    kv("Profit", money(a.net), cls(a.net)) +
+    kv("Trades", String(a.total)) +
+    kv("Last change", a.lastChange ? new Date(a.lastChange).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "—");
+  /* Monthly returns */
+  const months = monthlyReturns(outs);
+  const years = Object.keys(months).sort();
+  const cell = (c) => !c || !c.n ? `<td class="muted">–</td>`
+    : `<td class="${c.usd >= 0 ? "pos" : "neg"}">${monthlyUnit === "pct" ? pctFmt(c.usd / 100, 2) : money(c.usd)}</td>`;
+  $("#monthly-returns").innerHTML = years.length
+    ? `<table class="stats-table"><thead><tr><th>Year</th>${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"].map((m) => `<th>${m}</th>`).join("")}<th>Total</th></tr></thead><tbody>` +
+      years.map((y) => {
+        const tot = months[y].reduce((acc, c) => acc + c.usd, 0);
+        return `<tr><td>${y}</td>${months[y].map(cell).join("")}<td class="${tot >= 0 ? "pos" : "neg"}">${monthlyUnit === "pct" ? pctFmt(tot / 100) : money(tot)}</td></tr>`;
+      }).join("") +
+      `<tr class="total"><td>Total</td><td colspan="12"></td><td class="${a.net >= 0 ? "pos" : "neg"}">${monthlyUnit === "pct" ? pctFmt(a.net / 100) : money(a.net)}</td></tr></tbody></table>`
+    : `<div class="empty">No closed signals yet.</div>`;
+  /* Advanced */
+  const adv = $("#advanced-stats");
+  if (advView === "table") {
+    const left =
+      kv("Total trades", String(a.total)) +
+      kv("Win rate", a.winRate == null ? "—" : a.winRate.toFixed(1) + "%") +
+      kv("Avg win", a.avgWin == null ? "—" : money(a.avgWin), "pos") +
+      kv("Avg loss", a.avgLoss == null ? "—" : "−$" + a.avgLoss.toFixed(2), "neg") +
+      kv("Longs won", a.longs.n ? `(${a.longs.w}/${a.longs.n}) ${Math.round(a.longs.w / a.longs.n * 100)}%` : "—") +
+      kv("Shorts won", a.shorts.n ? `(${a.shorts.w}/${a.shorts.n}) ${Math.round(a.shorts.w / a.shorts.n * 100)}%` : "—") +
+      kv("Best trade", a.best ? `${a.best.pair} ${money(a.best.pnlUsd)}` : "—", "pos") +
+      kv("Worst trade", a.worst ? `${a.worst.pair} ${money(a.worst.pnlUsd)}` : "—", "neg") +
+      kv("Avg trade length", a.avgDurationMin == null ? "—" : a.avgDurationMin >= 60 ? `${(a.avgDurationMin / 60).toFixed(1)}h` : `${Math.round(a.avgDurationMin)} mins`);
+    const right =
+      kv("Profit factor", a.profitFactor == null ? "—" : isFinite(a.profitFactor) ? a.profitFactor.toFixed(2) : "∞", a.profitFactor >= 1.2 ? "pos" : "neg") +
+      kv("Expectancy / trade", a.expectancy == null ? "—" : money(a.expectancy), cls(a.expectancy)) +
+      kv("Std deviation", a.total > 1 ? `$${a.sd.toFixed(2)}` : "—") +
+      kv("Sharpe (per-trade, approx)", a.sharpe == null ? "—" : a.sharpe.toFixed(2), cls(a.sharpe)) +
+      kv("Max win streak", String(a.maxWinStreak)) +
+      kv("Max loss streak", String(a.maxLossStreak)) +
+      kv("Drawdown $", money(-a.drawdownUsd), a.drawdownUsd ? "neg" : "pos");
+    adv.innerHTML = `<div class="adv-cols"><div>${left}</div><div>${right}</div></div>`;
+  } else if (advView === "weekday") {
+    const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const rows = names.map((label, i) => ({ label, value: outs.filter((o) => new Date(o.t).getDay() === i).reduce((acc, o) => acc + (o.pnlUsd || 0), 0) }));
+    adv.innerHTML = miniBars(rows);
+  } else if (advView === "hourly") {
+    const buckets = [[0, 6], [6, 12], [12, 18], [18, 24]].map(([from, to]) => ({
+      label: `${String(from).padStart(2, "0")}–${String(to).padStart(2, "0")}h`,
+      value: outs.filter((o) => { const h = new Date(o.t).getHours(); return h >= from && h < to; }).reduce((acc, o) => acc + (o.pnlUsd || 0), 0),
+    }));
+    adv.innerHTML = miniBars(buckets);
+  } else {
+    const withDur = outs.filter((o) => o.openT && o.t > o.openT);
+    const buckets = [["<15m", 0, 15], ["15–60m", 15, 60], ["1–4h", 60, 240], ["4h+", 240, Infinity]].map(([label, from, to]) => ({
+      label, value: withDur.filter((o) => { const m = (o.t - o.openT) / 60000; return m >= from && m < to; }).reduce((acc, o) => acc + (o.pnlUsd || 0), 0),
+    }));
+    adv.innerHTML = withDur.length ? miniBars(buckets) : `<div class="empty">Duration data builds from new signals.</div>`;
+  }
+  /* Breakdown */
+  const bd = breakdownBySymbol(outs);
+  const bdEl = $("#breakdown");
+  if (breakdownView === "chart") {
+    bdEl.innerHTML = bd.length ? `<div class="symbol-bars">` + miniBars(bd.map((r) => ({ label: r.pair, value: r.usd }))) + `</div>`
+      : `<div class="empty">No closed signals yet.</div>`;
+  } else {
+    bdEl.innerHTML = bd.length
+      ? `<table class="stats-table"><thead><tr><th>Symbol</th><th>Long trades</th><th>Long profit</th><th>Short trades</th><th>Short profit</th><th>Total</th><th>Profit</th><th>Won %</th><th>Lost %</th></tr></thead><tbody>` +
+        bd.map((r) => `<tr><td>${r.pair}</td><td>${r.longN}</td><td class="${r.longUsd >= 0 ? "pos" : "neg"}">${money(r.longUsd)}</td>
+          <td>${r.shortN}</td><td class="${r.shortUsd >= 0 ? "pos" : "neg"}">${money(r.shortUsd)}</td>
+          <td>${r.n}</td><td class="${r.usd >= 0 ? "pos" : "neg"}">${money(r.usd)}</td>
+          <td class="pos">${r.w} (${Math.round(r.w / r.n * 100)}%)</td><td class="neg">${r.l} (${Math.round(r.l / r.n * 100)}%)</td></tr>`).join("") +
+        `</tbody></table>`
+      : `<div class="empty">No closed signals yet.</div>`;
+  }
+  /* Insights */
+  $("#smart-insights").innerHTML = smartInsights(outs, a)
+    .map((i) => `<div class="insight"><span class="ic">${i.icon}</span><span>${i.text}</span></div>`).join("");
+}
+$("#monthly-pct").addEventListener("click", () => { monthlyUnit = "pct"; analyticsSig = ""; renderAnalytics();
+  $("#monthly-pct").classList.add("active"); $("#monthly-usd").classList.remove("active"); });
+$("#monthly-usd").addEventListener("click", () => { monthlyUnit = "usd"; analyticsSig = ""; renderAnalytics();
+  $("#monthly-usd").classList.add("active"); $("#monthly-pct").classList.remove("active"); });
+document.querySelectorAll("[data-adv]").forEach((b) => b.addEventListener("click", () => {
+  advView = b.dataset.adv; analyticsSig = "";
+  document.querySelectorAll("[data-adv]").forEach((x) => x.classList.toggle("active", x === b));
+  renderAnalytics();
+}));
+$("#breakdown-table-btn").addEventListener("click", () => { breakdownView = "table"; analyticsSig = ""; renderAnalytics();
+  $("#breakdown-table-btn").classList.add("active"); $("#breakdown-chart-btn").classList.remove("active"); });
+$("#breakdown-chart-btn").addEventListener("click", () => { breakdownView = "chart"; analyticsSig = ""; renderAnalytics();
+  $("#breakdown-chart-btn").classList.add("active"); $("#breakdown-table-btn").classList.remove("active"); });
+window.addEventListener("resize", () => { if (unlocked) drawPnlGraph(); });
+
 
 /* Initial state: PIN gate only */
 renderPinGate();
