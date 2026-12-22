@@ -920,3 +920,23 @@ dialog{max-height:calc(100dvh - 2rem);overflow:auto}
   .analytics-grid .panel,.analytics-grid .insights-panel{height:auto}
   .panel-grid [data-collapse="webhook"],.panel-grid [data-collapse="settings"]{height:auto}
 }
+
+.feed-sources{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .8rem;padding:.15rem .15rem .35rem;font-size:.72rem;color:var(--muted)}
+.fs-label{font-weight:700;letter-spacing:.04em;text-transform:uppercase;font-size:.65rem;color:var(--faint)}
+.fs-check{display:inline-flex;align-items:center;gap:.3rem;cursor:pointer;min-height:32px}
+.fs-check input{accent-color:var(--gold);width:1rem;height:1rem;margin:0}
+.fs-note{color:var(--faint);font-size:.68rem}
+
+.fs-chips{display:inline-flex;flex-wrap:wrap;gap:.4rem}
+.fs-chip{position:relative;display:inline-flex;align-items:center;gap:.45rem;padding:.35rem .6rem .35rem .4rem;border:1px solid var(--line2);border-radius:999px;background:#0a0e15;cursor:pointer;min-height:44px;opacity:.45;filter:saturate(.4);transition:opacity .15s,border-color .15s}
+.fs-chip.on{opacity:1;filter:none;border-color:var(--gold);box-shadow:0 0 0 1px var(--gold) inset}
+.fs-chip input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+.fs-chip:focus-within{outline:2px solid var(--gold);outline-offset:2px}
+.fs-icon{display:inline-grid;place-items:center;width:26px;height:26px}
+.fs-icon svg{width:26px;height:26px;display:block}
+.fs-name{font-weight:700;font-size:.78rem;color:var(--text)}
+.fs-prio{display:inline-grid;place-items:center;width:1.05rem;height:1.05rem;border-radius:50%;background:var(--panel2,#1a2130);color:var(--muted);font-size:.62rem;font-weight:800}
+.fs-chip.on .fs-prio{background:var(--gold);color:#141005}
+.fs-check-badge{display:none;position:absolute;top:-6px;right:-4px;width:1.05rem;height:1.05rem;border-radius:50%;background:var(--gold);color:#141005;font-size:.65rem;font-weight:900;place-items:center}
+.fs-chip.on .fs-check-badge{display:grid}
+@media (max-width:640px){.fs-chips{flex-wrap:nowrap;overflow-x:auto;max-width:100%;padding:.35rem .1rem;scrollbar-width:none}.fs-chips::-webkit-scrollbar{display:none}.fs-chip{flex:0 0 auto}}

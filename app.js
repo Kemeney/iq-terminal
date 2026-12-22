@@ -1,7 +1,7 @@
 "use strict";
 const $ = (s) => document.querySelector(s);
 /* Same localStorage keys as the previous version, so an existing PIN/webhook on a device carries over. */
-const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style", accountBalance: "sc_account_balance", sections: "sc_sections", sectionsV2: "sc_sections_defaults_v2", rgTab: "sc_rg_tab" };
+const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_salt", fails: "sc_fails", cooldown: "sc_cooldown_until", journal: "sc_journal", favorites: "sc_favorites", outcomes: "sc_outcomes", style: "sc_signal_style", accountBalance: "sc_account_balance", sections: "sc_sections", sectionsV2: "sc_sections_defaults_v2", rgTab: "sc_rg_tab", feedSources: "sc_feed_sources" };
 const BLOCKED = new Set(["GBPUSD", "USDJPY"]); // data-only on IQ, never send
 const TF_MS = { "1m": 60e3, "5m": 300e3, "15m": 900e3, "1h": 3600e3, "4h": 14400e3, "1d": 86400e3, "1w": 604800e3 };
 
@@ -189,7 +189,7 @@ function showApp() {
   $("#pin-gate").classList.add("hidden");
   $("#app").classList.remove("hidden");
   armRelock();
-  for (const fn of [syncPairBtn, renderAccountBalance, renderWebhook, renderPreview, renderMode, renderStyleBar, renderFavorites, renderPositions]) {
+  for (const fn of [syncPairBtn, renderAccountBalance, renderWebhook, renderPreview, renderMode, renderStyleBar, renderFavorites, renderPositions, renderFeedSources]) {
     try { fn(); } catch (e) { console.error("render failed", fn.name, e); }
   }
   requestAnimationFrame(() => { if (unlocked) loadAll(); }); // after unhide layout, so canvas has real size
@@ -384,35 +384,165 @@ async function fetchHL(coin, tf, count = 320) {
 }
 async function fetchBinance(pair, tf) {
   const sym = BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT");
-  const res = await fetchWithTimeout(`https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(validTF(tf))}&limit=320`, {}, 8000);
+  const res = await fetchWithTimeout(`https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(validTF(tf))}&limit=320`, {}, 8000);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const d = await res.json();
   if (!Array.isArray(d)) throw new Error("no candles");
   return cleanCandles(d.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] })));
 }
+/* ---------- Feed sources (checkboxes, priority left-to-right) ----------
+   Verified public + CORS 2026-12-22: Hyperliquid (all 48 pairs), Binance
+   data-api.binance.vision (crypto), Kraken (crypto + EURUSD + XAUT gold
+   token proxy), Coinbase (crypto, no 4h/1w granularity). Bybit excluded:
+   403 geo-block from test network. Gold/equities/indices are
+   Hyperliquid-only except Kraken XAUT proxy for XAUUSD. */
+const FEED_SOURCES = [
+  { id: "hyperliquid", label: "Hyperliquid", note: "all 48 pairs" },
+  { id: "binance", label: "Binance", note: "crypto" },
+  { id: "kraken", label: "Kraken", note: "crypto · EUR · gold proxy" },
+  { id: "coinbase", label: "Coinbase", note: "crypto" },
+  { id: "bybit", label: "Bybit", note: "crypto · may be geo-blocked" },
+];
+function loadFeedSources() {
+  try {
+    const v = JSON.parse(localStorage.getItem(LS.feedSources) || "null");
+    if (Array.isArray(v)) {
+      const ok = FEED_SOURCES.map((x) => x.id).filter((id) => v.includes(id));
+      if (ok.length) return ok;
+    }
+  } catch {}
+  return FEED_SOURCES.map((x) => x.id);
+}
+let feedSources = loadFeedSources();
+function setFeedSources(ids) {
+  const ok = FEED_SOURCES.map((x) => x.id).filter((id) => ids.includes(id));
+  if (!ok.length) return false;   // at least one source must stay checked
+  feedSources = ok;
+  safeSet(LS.feedSources, JSON.stringify(ok));
+  candleCache.clear();
+  scanAt = 0;
+  renderFeedSources();
+  return true;
+}
+/* Simplified original brand-style marks (inline SVG, CSP/offline safe —
+   no hotlinked logo files). */
+const SOURCE_ICONS = {
+  hyperliquid: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="6" fill="#0e2a2a"/><path d="M7 6v12M17 6v12M7 12h10" stroke="#2dd4bf" stroke-width="2.4" stroke-linecap="round"/></svg>`,
+  binance: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="6" fill="#1a1a05"/><path d="M12 5l2.2 2.2L12 9.4 9.8 7.2Z M5 12l2.2-2.2L9.4 12 7.2 14.2Z M19 12l-2.2 2.2L14.6 12l2.2-2.2Z M12 19l-2.2-2.2L12 14.6l2.2 2.2Z M12 10.2l1.8 1.8-1.8 1.8-1.8-1.8Z" fill="#f0b90b"/></svg>`,
+  kraken: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="6" fill="#1d1033"/><path d="M8 5v14M16.5 5L9 12l7.5 7" stroke="#a78bfa" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`,
+  coinbase: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="6" fill="#0a1e4a"/><path d="M17.5 8.5A6.5 6.5 0 1 0 17.5 15.5" stroke="#4c8dff" stroke-width="2.8" stroke-linecap="round" fill="none"/></svg>`,
+  bybit: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="6" fill="#111"/><path d="M8 5v14M8 5h4.2a3.4 3.4 0 0 1 0 6.8H8M8 11.8h4.8a3.6 3.6 0 0 1 0 7.2H8" stroke="#f7a600" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`,
+};
+function renderFeedSources() {
+  const box = $("#feed-sources"); if (!box) return;
+  box.innerHTML = `<span class="fs-label">Feed sources</span><span class="fs-chips">` +
+    FEED_SOURCES.map((src, i) => {
+      const on = feedSources.includes(src.id);
+      return `<label class="fs-chip${on ? " on" : ""}" title="${esc(src.label)} — ${esc(src.note)} · priority ${i + 1}">
+        <input type="checkbox" data-feed-source="${src.id}" ${on ? "checked" : ""} aria-label="${esc(src.label)} feed">
+        <span class="fs-icon">${SOURCE_ICONS[src.id] || ""}</span>
+        <span class="fs-name">${esc(src.label)}</span>
+        <span class="fs-prio" title="Priority ${i + 1}">${i + 1}</span>
+        <span class="fs-check-badge" aria-hidden="true">✓</span>
+      </label>`;
+    }).join("") + `</span><span class="fs-note">priority 1→5 · gold/equities/indices Hyperliquid-only</span>`;
+  box.querySelectorAll("[data-feed-source]").forEach((cb) => cb.addEventListener("change", () => {
+    const ids = [...box.querySelectorAll("[data-feed-source]:checked")].map((x) => x.dataset.feedSource);
+    if (!setFeedSources(ids)) { renderFeedSources(); return; }  // last one stays
+    if (unlocked) loadAll();
+  }));
+}
+const KRAKEN_SYM = { BTCUSD: "XBTUSD", DOGEUSD: "XDGUSD", XAUUSD: "XAUTUSD", KPEPEUSD: "PEPEUSD" };
+const KRAKEN_TF = { "1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440, "1w": 10080 };
+async function fetchKraken(pair, tf) {
+  const sym = KRAKEN_SYM[pair] || (CRYPTO.has(pair) || pair === "EURUSD" ? pair : null);
+  if (!sym) throw new Error("pair not on Kraken");
+  const res = await fetchWithTimeout(
+    `https://api.kraken.com/0/public/OHLC?pair=${encodeURIComponent(sym)}&interval=${KRAKEN_TF[validTF(tf)]}`, {}, 10000);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const d = await res.json();
+  if (!d || (d.error && d.error.length)) throw new Error((d && d.error && d.error[0]) || "no candles");
+  const rows = Object.values(d.result || {}).find((v) => Array.isArray(v));
+  if (!rows) throw new Error("no candles");
+  const scale = pair === "KPEPEUSD" ? 1000 : 1;   // Kraken PEPE vs IQ kPEPE (1000x)
+  return cleanCandles(rows.map((k) => ({ t: +k[0] * 1000, o: +k[1] * scale, h: +k[2] * scale,
+    l: +k[3] * scale, c: +k[4] * scale, v: +k[6] })));
+}
+const COINBASE_TF = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "1d": 86400 };  // no 4h/1w
+async function fetchCoinbase(pair, tf) {
+  if (!CRYPTO.has(pair) || pair === "KPEPEUSD") throw new Error("pair not on Coinbase");
+  const gran = COINBASE_TF[validTF(tf)];
+  if (!gran) throw new Error(`${tf} not on Coinbase`);
+  const sym = pair.slice(0, -3) + "-USD";
+  const res = await fetchWithTimeout(
+    `https://api.exchange.coinbase.com/products/${encodeURIComponent(sym)}/candles?granularity=${gran}`, {}, 10000);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const d = await res.json();
+  if (!Array.isArray(d)) throw new Error("no candles");
+  /* Coinbase rows: [time, low, high, open, close, volume], newest first, max 300 */
+  return cleanCandles(d.map((k) => ({ t: +k[0] * 1000, o: +k[3], h: +k[2], l: +k[1], c: +k[4], v: +k[5] })));
+}
+const BYBIT_TF = { "1m": "1", "5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "D", "1w": "W" };
+async function fetchBybit(pair, tf) {
+  if (!CRYPTO.has(pair)) throw new Error("pair not on Bybit");
+  const sym = BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT");
+  const res = await fetchWithTimeout(
+    `https://api.bybit.com/v5/market/kline?category=spot&symbol=${encodeURIComponent(sym)}&interval=${BYBIT_TF[validTF(tf)]}&limit=320`, {}, 10000);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const d = await res.json();
+  const rows = d && d.result && d.result.list;
+  if (!Array.isArray(rows)) throw new Error((d && d.retMsg) || "no candles");
+  /* Bybit rows: [start, open, high, low, close, volume, turnover], newest first */
+  return cleanCandles(rows.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] })));
+}
+async function fetchFromSource(sourceId, pair, tf, count) {
+  if (sourceId === "hyperliquid") {
+    const feed = feedFor(pair);
+    if (!feed) throw new Error("no Hyperliquid feed");
+    try { return { candles: await fetchHL(feed.coin, tf, count), label: feed.label, source: sourceId }; }
+    catch (e1) {
+      if (/429/.test(feedErr(e1))) throw e1;
+      await new Promise((r) => setTimeout(r, 700));
+      return { candles: await fetchHL(feed.coin, tf, count), label: feed.label, source: sourceId };
+    }
+  }
+  if (sourceId === "binance") {
+    if (!CRYPTO.has(pair)) throw new Error("pair not on Binance");
+    return { candles: await fetchBinance(pair, tf),
+      label: `Binance ${BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT")}`, source: sourceId };
+  }
+  if (sourceId === "kraken") {
+    return { candles: await fetchKraken(pair, tf),
+      label: `Kraken ${KRAKEN_SYM[pair] || pair}${pair === "XAUUSD" ? " (gold token proxy)" : ""}`, source: sourceId };
+  }
+  if (sourceId === "coinbase") {
+    return { candles: await fetchCoinbase(pair, tf),
+      label: `Coinbase ${pair.slice(0, -3)}-USD`, source: sourceId };
+  }
+  if (sourceId === "bybit") {
+    return { candles: await fetchBybit(pair, tf),
+      label: `Bybit ${BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT")}`, source: sourceId };
+  }
+  throw new Error("unknown source");
+}
 const candleCache = new Map();   // pair|tf -> {at, promise, count} dedupes load/quotes/scan/AUTO
 function fetchCandles(pair, tf, opts = {}) {
   tf = validTF(tf);
   const count = opts.count || 320, maxAge = opts.maxAge ?? 25000;
-  const key = pair + "|" + tf, hit = candleCache.get(key);
+  const key = pair + "|" + tf + "|" + feedSources.join(","), hit = candleCache.get(key);
   if (hit && Date.now() - hit.at < maxAge && hit.count >= count) return hit.promise;
   const promise = (async () => {
-    const feed = feedFor(pair);
-    if (!feed) throw new Error("no feed");
-    try { return { candles: await fetchHL(feed.coin, tf, count), label: feed.label }; }
-    catch (e1) {
-      /* Never retry a 429: Hyperliquid budget is 1,200 weight/min/IP and a
-         candleSnapshot costs ~20+ — retrying deepens the hole. One retry
-         only for timeouts/network hiccups. */
-      if (/429/.test(feedErr(e1))) throw e1;
+    const errors = [];
+    for (const sourceId of feedSources) {   // priority order; first that has the pair wins
       try {
-        await new Promise((r) => setTimeout(r, 700));
-        return { candles: await fetchHL(feed.coin, tf, count), label: feed.label };
+        const r = await fetchFromSource(sourceId, pair, tf, count);
+        if (errors.length) r.label += ` (fallback — ${errors[0]})`;
+        return r;
       } catch (e) {
-        if (CRYPTO.has(pair) && !/429/.test(feedErr(e))) return { candles: await fetchBinance(pair, tf), label: `Binance ${BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT")} (fallback)` };
-        throw e;
+        errors.push(`${sourceId}: ${feedErr(e)}`);
       }
     }
+    throw new Error(errors.join("; ") || "no feed source checked");
   })();
   candleCache.set(key, { at: Date.now(), promise, count });
   promise.catch(() => { if (candleCache.get(key)?.promise === promise) candleCache.delete(key); });
@@ -2205,6 +2335,7 @@ $("#pnl-chart").addEventListener("pointerleave", () => $("#pnl-tip").classList.a
 let pollBusy = false;
 async function pollPrices() {
   if (!unlocked || pollBusy) return;
+  if (!feedSources.includes("hyperliquid")) return;   // 5s mids are Hyperliquid-only; candles refresh 30s
   pollBusy = true;
   const pairAtStart = selectedPair(), seqAtStart = loadSeq, sess = sessionGen;
   try {
