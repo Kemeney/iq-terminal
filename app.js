@@ -5,21 +5,43 @@ const LS = { webhook: "sc_webhook", pinHash: "sc_pin_hash", pinSalt: "sc_pin_sal
 const BLOCKED = new Set(["GBPUSD", "USDJPY"]); // data-only on IQ, never send
 const TF_MS = { "1m": 60e3, "5m": 300e3, "15m": 900e3, "1h": 3600e3, "4h": 14400e3, "1d": 86400e3, "1w": 604800e3 };
 
-/* Feed map: pair -> Hyperliquid coin + label. Verified live 2026-12-22 (candleSnapshot, CORS *).
-   xyz dex = tokenized stocks/commodities/FX on Hyperliquid. */
-const FEEDS = {
+/* IQ's 50 live-tradeable pairs, grouped. Payload names exactly as IQ lists them. */
+const PAIR_GROUPS = [
+  ["Crypto", "AAVE ADA ALGO ARB ASTER AVAX BCH BNB BTC CRV DOGE DOT ENA ETH HYPE KPEPE LINK LTC NEAR PUMP SOL SUI TAO TRX UNI WLD XMR XRP ZEC ZRO".split(" ").map((b) => b + "USD")],
+  ["Equities", "AMD COIN CRCL INTC META MRVL MSTR MU NVDA SNDK TSLA".split(" ").map((b) => b + "USD")],
+  ["Indices", ["EWYUSD", "SP500USD", "XYZ100USD"]],
+  ["Forex", ["AUDUSD", "EURUSD", "USDCAD"]],
+  ["Commodities", ["XAUUSD", "XAGUSD", "WTIUSD"]],
+];
+const ALL_PAIRS = PAIR_GROUPS.flatMap(([, pairs]) => pairs);   // 50
+const KNOWN_PAIRS = new Set(ALL_PAIRS);
+
+/* Feed map: pair -> Hyperliquid coin. Verified live 2026-12-22 against main + xyz
+   universe (meta) and candleSnapshot/allMids samples: 48/50 covered.
+   Crypto = main dex (KPEPEUSD -> kPEPE), equities/indices/FX/commodities = xyz dex.
+   AUDUSD + USDCAD have no Hyperliquid market -> honest unavailable, manual send works. */
+const FEEDS = {};
+for (const pair of PAIR_GROUPS[0][1]) {
+  const base = pair.slice(0, -3);
+  const coin = base === "KPEPE" ? "kPEPE" : base;
+  FEEDS[pair] = { coin, label: `Hyperliquid ${coin}` };
+}
+for (const pair of PAIR_GROUPS[1][1]) {
+  const coin = "xyz:" + pair.slice(0, -3);
+  FEEDS[pair] = { coin, label: `Hyperliquid ${coin}` };
+}
+Object.assign(FEEDS, {
+  EWYUSD: { coin: "xyz:EWY", label: "Hyperliquid xyz:EWY" },
+  SP500USD: { coin: "xyz:SP500", label: "Hyperliquid xyz:SP500" },
+  XYZ100USD: { coin: "xyz:XYZ100", label: "Hyperliquid xyz:XYZ100" },
+  EURUSD: { coin: "xyz:EUR", label: "Hyperliquid xyz:EUR" },
   XAUUSD: { coin: "xyz:GOLD", label: "Hyperliquid xyz:GOLD" },
   XAGUSD: { coin: "xyz:SILVER", label: "Hyperliquid xyz:SILVER" },
-  BTCUSD: { coin: "BTC", label: "Hyperliquid BTC" },
-  ETHUSD: { coin: "ETH", label: "Hyperliquid ETH" },
-  SOLUSD: { coin: "SOL", label: "Hyperliquid SOL" },
-  XRPUSD: { coin: "XRP", label: "Hyperliquid XRP" },
-  EURUSD: { coin: "xyz:EUR", label: "Hyperliquid xyz:EUR" },
   WTIUSD: { coin: "xyz:CL", label: "Hyperliquid xyz:CL (WTI)" },
-  NAS100: { coin: "xyz:XYZ100", label: "Hyperliquid xyz:XYZ100 (Nasdaq-100 proxy)" },
-  /* AUDUSD, USDCAD, US30: no working public feed found -> honest unavailable, manual sender still works */
-};
-const CRYPTO = new Set(["BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD"]);
+  /* AUDUSD, USDCAD: no feed (see above) */
+});
+const CRYPTO = new Set(PAIR_GROUPS[0][1]);
+const BINANCE_SYM = { KPEPEUSD: "1000PEPEUSDT" };  // matches kPEPE (1000x PEPE) scale
 
 let unlocked = false;
 let relockTimer = null, refreshTimer = null, lastActivity = 0;
@@ -80,7 +102,7 @@ function showApp() {
   unlocked = true;
   $("#pin-gate").classList.add("hidden");
   $("#app").classList.remove("hidden");
-  armRelock(); renderWebhook(); renderPreview(); renderMode(); renderFavorites(); renderPositions();
+  armRelock(); syncPairBtn(); renderWebhook(); renderPreview(); renderMode(); renderFavorites(); renderPositions();
   loadAll();
   clearInterval(refreshTimer);
   refreshTimer = setInterval(() => { if (unlocked && !document.hidden) loadAll(); }, 30000);
@@ -200,6 +222,7 @@ $("#webhook-clear").addEventListener("click", () => {
 /* ---------- Data ---------- */
 function feedFor(pair) {
   if (FEEDS[pair]) return FEEDS[pair];
+  if (KNOWN_PAIRS.has(pair)) return null;   // AUDUSD/USDCAD: known, no public feed
   const base = pair.replace(/(USD|USDC|USDT)$/, "");
   if (base && base !== pair) return { coin: base, label: `Hyperliquid ${base} (custom)`, custom: true };
   return null;
@@ -216,7 +239,7 @@ async function fetchHL(coin, tf) {
   return d.map((c) => ({ t: c.t, o: +c.o, h: +c.h, l: +c.l, c: +c.c, v: +c.v }));
 }
 async function fetchBinance(pair, tf) {
-  const sym = pair.replace(/USD$/, "USDT");
+  const sym = BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT");
   const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${sym}&interval=${tf}&limit=320`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const d = await res.json();
@@ -228,7 +251,7 @@ async function fetchCandles(pair, tf) {
   if (!feed) throw new Error("no feed");
   try { return { candles: await fetchHL(feed.coin, tf), label: feed.label }; }
   catch (e) {
-    if (CRYPTO.has(pair)) return { candles: await fetchBinance(pair, tf), label: `Binance ${pair.replace(/USD$/, "USDT")} (fallback)` };
+    if (CRYPTO.has(pair)) return { candles: await fetchBinance(pair, tf), label: `Binance ${BINANCE_SYM[pair] || pair.replace(/USD$/, "USDT")} (fallback)` };
     throw e;
   }
 }
@@ -548,13 +571,14 @@ async function loadAll() {
   }
 }
 $("#pair").addEventListener("change", () => {
+  syncPairBtn();
   $("#custom-pair").classList.toggle("hidden", $("#pair").value !== "__custom");
   if ($("#pair").value === "__custom") { $("#custom-pair").focus(); renderPreview(); return; }
   loadAll();
 });
 let customTimer = null;
 $("#custom-pair").addEventListener("input", () => {
-  renderPreview();
+  syncPairBtn(); renderPreview();
   clearTimeout(customTimer); customTimer = setTimeout(loadAll, 700);
 });
 $("#tfs").addEventListener("click", (e) => {
@@ -564,11 +588,72 @@ $("#tfs").addEventListener("click", (e) => {
   loadAll();
 });
 
+
+/* ---------- Pair picker: search + grouped list (native select stays source of truth) ---------- */
+function renderPairList(filter = "") {
+  const q = filter.trim().toUpperCase();
+  const favs = favorites(), current = selectedPair();
+  let html = "";
+  for (const [group, pairs] of PAIR_GROUPS) {
+    const shown = pairs.filter((pair) => !q || pair.includes(q) || group.toUpperCase().includes(q));
+    if (!shown.length) continue;
+    html += `<div class="pair-group">${group} <span>${pairs.length}</span></div>`;
+    html += shown.map((pair) => {
+      const feed = FEEDS[pair];
+      const price = priceMap[pair] ? fmt(priceMap[pair]) : "";
+      return `<button type="button" class="pair-item ${pair === current ? "active" : ""}" data-pick="${pair}">
+        <span class="pair-name">${favs.includes(pair) ? "★ " : ""}${pair}</span>
+        <span class="pair-meta">${price ? `<span class="pair-price">${price}</span>` : ""}<span class="feed-dot ${feed ? "on" : ""}" title="${feed ? feed.label : "Feed unavailable — manual send only"}"></span>${feed ? "" : '<span class="no-feed">no feed</span>'}</span>
+      </button>`;
+    }).join("");
+  }
+  if (!q || "CUSTOM".includes(q)) {
+    html += `<div class="pair-group">Other</div>
+      <button type="button" class="pair-item" data-pick="__custom"><span class="pair-name">Custom pair…</span></button>`;
+  }
+  $("#pair-list").innerHTML = html || `<div class="pair-empty">No pair matches “${filter}”.</div>`;
+}
+function openPairPicker(open) {
+  $("#pair-panel").classList.toggle("hidden", !open);
+  $("#pair-btn").setAttribute("aria-expanded", String(open));
+  if (open) { renderPairList($("#pair-search").value); $("#pair-search").focus(); $("#pair-search").select(); }
+}
+$("#pair-btn").addEventListener("click", (e) => {
+  e.stopPropagation();
+  openPairPicker($("#pair-panel").classList.contains("hidden"));
+});
+$("#pair-search").addEventListener("input", (e) => renderPairList(e.target.value));
+$("#pair-search").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    const first = $("#pair-list .pair-item[data-pick]");
+    if (first) first.click();
+  }
+});
+$("#pair-list").addEventListener("click", (e) => {
+  const item = e.target.closest("[data-pick]"); if (!item) return;
+  openPairPicker(false);
+  if (item.dataset.pick === "__custom") {
+    $("#pair").value = "__custom";
+    $("#custom-pair").classList.remove("hidden");
+    $("#custom-pair").focus(); syncPairBtn(); renderPreview(); return;
+  }
+  switchPair(item.dataset.pick);
+});
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".pair-picker")) openPairPicker(false);
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") openPairPicker(false); });
+
 /* ---------- Favorites ---------- */
 function favorites() {
   try {
     const f = JSON.parse(localStorage.getItem(LS.favorites) || "null");
-    if (Array.isArray(f)) return f;
+    if (Array.isArray(f)) {
+      /* Migrate superseded names: NAS100 -> XYZ100USD, US30 -> SP500USD */
+      const migrated = [...new Set(f.map((x) => x === "NAS100" ? "XYZ100USD" : x === "US30" ? "SP500USD" : x))];
+      if (migrated.join() !== f.join()) saveFavorites(migrated);
+      return migrated;
+    }
   } catch {}
   return ["XAUUSD", "BTCUSD", "ETHUSD", "SOLUSD"];
 }
@@ -598,6 +683,10 @@ $("#fav-chips").addEventListener("click", (e) => {
   const chip = e.target.closest("[data-pair]"); if (!chip) return;
   switchPair(chip.dataset.pair);
 });
+function syncPairBtn() {
+  const btn = $("#pair-btn-label");
+  if (btn) btn.textContent = selectedPair() || "Pair";
+}
 function switchPair(pair) {
   viewOffset = 0;
   const sel = $("#pair");
@@ -607,7 +696,7 @@ function switchPair(pair) {
     sel.value = "__custom"; $("#custom-pair").value = pair;
     $("#custom-pair").classList.remove("hidden");
   }
-  renderFavorites(); loadAll();
+  syncPairBtn(); renderFavorites(); loadAll();
 }
 async function quoteFor(pair) {
   const { candles } = await fetchCandles(pair, "1h");
@@ -1138,7 +1227,7 @@ async function pollPrices() {
       fetch("https://api.hyperliquid.xyz/info", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "allMids", dex: "xyz" }) }).then((r) => r.json()),
     ]);
     if (!unlocked) return;
-    const mids = { ...main, ...xyz };
+    const mids = { ...(main || {}), ...(xyz || {}) };
     const pairs = new Set([selectedPair(), ...favorites(), ...Object.keys(openPositions())]);
     for (const pair of pairs) {
       const feed = feedFor(pair);

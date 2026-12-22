@@ -38,3 +38,12 @@ and a manual Pair -> Short/Long/Close -> Leverage sender.
 - PnL graph: cumulative equity curve (W/L dots, tooltip) + Daily bars toggle. Est. per $10k — verify in IQ.
 - Chart: drag to pan, wheel/pinch zoom, double-click or Latest to center; candle countdown timer;
   live price poll every 5s, full refresh 30s.
+
+## v4 — 50 IQ pairs
+- Pair picker: search box + grouped list (Crypto 30, Equities 11, Indices 3,
+  Forex 3, Commodities 3) + Custom pair. Feed dot shows live/unavailable.
+- Feeds verified 2026-12-22 vs Hyperliquid main + xyz universes: 48/50 live
+  (crypto main dex, KPEPEUSD -> kPEPE; equities/indices/EUR/commodities xyz dex,
+  e.g. xyz:AMD, xyz:SP500, xyz:XYZ100, xyz:EWY, xyz:GOLD).
+  AUDUSD + USDCAD have no public feed: chart/signal unavailable, manual send works.
+- NAS100/US30 removed (favorites migrate to XYZ100USD/SP500USD).

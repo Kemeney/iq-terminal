@@ -9,7 +9,7 @@
 <title>IQ Terminal</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="apple-touch-icon" href="favicon.svg">
-<link rel="stylesheet" href="styles.css?v=1797926558433">
+<link rel="stylesheet" href="styles.css?v=1797927052652">
 </head>
 <body>
 
@@ -48,11 +48,19 @@
 <main id="app" class="shell hidden">
   <header class="topbar">
     <div class="brand"><img class="brand-icon" src="favicon.svg" alt="" width="34" height="34"><h1 class="gold title">IQ Terminal</h1></div>
-    <select id="pair" aria-label="Pair">
-      <option>XAUUSD</option><option>XAGUSD</option><option>BTCUSD</option>
-      <option>ETHUSD</option><option>SOLUSD</option><option>XRPUSD</option>
-      <option>EURUSD</option><option>AUDUSD</option><option>USDCAD</option>
-      <option>WTIUSD</option><option>NAS100</option><option>US30</option>
+    <div class="pair-picker">
+      <button type="button" id="pair-btn" aria-haspopup="listbox" aria-expanded="false" title="Choose pair"><span id="pair-btn-label">XAUUSD</span><span class="chev">▾</span></button>
+      <div id="pair-panel" class="pair-panel hidden" role="listbox" aria-label="Pairs">
+        <input id="pair-search" type="text" placeholder="Search 50 pairs…" autocomplete="off" spellcheck="false" aria-label="Search pairs">
+        <div id="pair-list" class="pair-list"></div>
+      </div>
+    </div>
+    <select id="pair" class="hidden" aria-hidden="true" tabindex="-1">
+      <optgroup label="Crypto (30)"><option>AAVEUSD</option><option>ADAUSD</option><option>ALGOUSD</option><option>ARBUSD</option><option>ASTERUSD</option><option>AVAXUSD</option><option>BCHUSD</option><option>BNBUSD</option><option>BTCUSD</option><option>CRVUSD</option><option>DOGEUSD</option><option>DOTUSD</option><option>ENAUSD</option><option>ETHUSD</option><option>HYPEUSD</option><option>KPEPEUSD</option><option>LINKUSD</option><option>LTCUSD</option><option>NEARUSD</option><option>PUMPUSD</option><option>SOLUSD</option><option>SUIUSD</option><option>TAOUSD</option><option>TRXUSD</option><option>UNIUSD</option><option>WLDUSD</option><option>XMRUSD</option><option>XRPUSD</option><option>ZECUSD</option><option>ZROUSD</option></optgroup>
+      <optgroup label="Equities (11)"><option>AMDUSD</option><option>COINUSD</option><option>CRCLUSD</option><option>INTCUSD</option><option>METAUSD</option><option>MRVLUSD</option><option>MSTRUSD</option><option>MUUSD</option><option>NVDAUSD</option><option>SNDKUSD</option><option>TSLAUSD</option></optgroup>
+      <optgroup label="Indices (3)"><option>EWYUSD</option><option>SP500USD</option><option>XYZ100USD</option></optgroup>
+      <optgroup label="Forex (3)"><option>AUDUSD</option><option>EURUSD</option><option>USDCAD</option></optgroup>
+      <optgroup label="Commodities (3)"><option selected>XAUUSD</option><option>XAGUSD</option><option>WTIUSD</option></optgroup>
       <option value="__custom">Custom pair…</option>
     </select>
     <input id="custom-pair" class="hidden" type="text" placeholder="Pair, e.g. NVDAUSD" autocomplete="off" maxlength="14">
@@ -234,6 +242,6 @@
   </div>
 </dialog>
 
-<script src="app.js?v=1797926558433" defer></script>
+<script src="app.js?v=1797927052652" defer></script>
 </body>
 </html>

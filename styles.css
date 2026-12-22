@@ -291,3 +291,34 @@ dialog h2{margin-bottom:.5rem}
 .toast.win{border-left-color:var(--green)} .toast.loss{border-left-color:var(--red)}
 @media(max-width:1020px){.stats-grid{grid-template-columns:1fr 1fr}.cal-panel{grid-column:1/-1}}
 @media(max-width:680px){.stats-grid{grid-template-columns:1fr}.session-clock{order:6;width:100%}.cal-cell{min-height:46px;padding:.22rem}}
+
+/* ---------- Pair picker (search + grouped 50) ---------- */
+.pair-picker{position:relative}
+#pair-btn{display:inline-flex;align-items:center;gap:.45rem;font-weight:800;background:#0a0e15;min-height:40px;padding:.4rem .7rem;letter-spacing:.02em}
+#pair-btn .chev{color:var(--gold);font-size:.8rem}
+.pair-panel{
+  position:absolute;top:calc(100% + .45rem);left:0;z-index:60;width:min(21rem,88vw);
+  background:var(--panel2);border:1px solid var(--line2);border-radius:14px;padding:.55rem;
+  box-shadow:0 22px 55px rgba(0,0,0,.6);
+}
+.pair-panel #pair-search{width:100%;min-height:42px;background:#0a0e15;margin-bottom:.45rem}
+.pair-list{max-height:min(58dvh,30rem);overflow:auto;overscroll-behavior:contain;padding-right:.15rem}
+.pair-group{
+  position:sticky;top:0;background:var(--panel2);color:var(--gold);
+  font-size:.68rem;font-weight:800;letter-spacing:.14em;text-transform:uppercase;
+  padding:.55rem .5rem .3rem;display:flex;justify-content:space-between;
+}
+.pair-group span{color:var(--faint);letter-spacing:0}
+.pair-item{
+  display:flex;align-items:center;justify-content:space-between;gap:.6rem;width:100%;
+  min-height:42px;padding:.42rem .55rem;background:transparent;border:1px solid transparent;
+  border-radius:9px;text-align:left;font-weight:700;
+}
+.pair-item:hover{background:#1a2231;border-color:transparent}
+.pair-item.active{background:rgba(216,180,90,.13);border-color:rgba(216,180,90,.45);color:var(--gold)}
+.pair-meta{display:inline-flex;align-items:center;gap:.45rem;color:var(--muted);font-weight:600;font-size:.82rem}
+.feed-dot{width:8px;height:8px;border-radius:50%;background:#3a4356;flex:none}
+.feed-dot.on{background:var(--green)}
+.no-feed{color:var(--faint);font-size:.72rem}
+.pair-empty{color:var(--muted);padding:.8rem .55rem;font-size:.9rem}
+@media (max-width:640px){.pair-panel{left:-.2rem}}
